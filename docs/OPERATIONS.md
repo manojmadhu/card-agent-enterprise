@@ -55,6 +55,7 @@ file only (not the repo root, not `config/`). Everything else stays in `config/s
 mounted read-only: edit it, then `docker compose -f deploy/docker-compose.yml restart cardagent`.
 The compose file itself sets `qdrant.url`, `qdrant.api_key`, `api.admin_token`, `vlm.*` and the DINOv2
 ONNX providers (CUDA first), which override the same entries in `settings.yaml`.
+
 Qdrant runs on the private network only (not published on the host), with an API key. Several
 agent replicas/workers can share it: each picks up card changes within
 `qdrant.refresh_seconds` (default 5 s). For HA run a 3-node Qdrant cluster with

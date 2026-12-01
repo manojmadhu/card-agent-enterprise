@@ -53,6 +53,9 @@ pip install transformers onnx onnxscript huggingface_hub
 hf download facebook/dinov2-small --local-dir models/dinov2-small
 python tools/export_dinov2_onnx.py --model-dir models/dinov2-small --out models/dinov2/dinov2_vits14.onnx
 ```
+The Docker images do this for you: if `models/dinov2/dinov2_vits14.onnx` is missing at build time,
+`docker compose ... up --build` downloads and exports it inside the build (internet needed on the build
+machine only, first build only).
 Without the model, use the built-in matcher: `export CARDAGENT_EMBEDDER__KIND=classic CARDAGENT_EMBEDDER__SIMILARITY_FLOOR=0.55`
 (Windows: `$env:CARDAGENT_EMBEDDER__KIND = "classic"`). Use one matcher per Qdrant: switching later
 needs `python tools/sync_registry.py --reembed`.

@@ -32,19 +32,29 @@ capability 7.5 but newer vLLM engines and some vision models target Ampere+; if 
 2. Build images with `PIP_INDEX_URL` pointing at the mirror:
    `make docker` (CPU) or `make docker-gpu` (T4).
 3. Models — fetch once on a build box, verify checksums, store internally:
-   * DINOv2: `python tools/export_dinov2_onnx.py --model-dir ./dinov2-small --out models/dinov2/dinov2_vits14.onnx --fp16`
+   * DINOv2: `python tools/export_dinov2_onnx.py --model-dir ./dinov2-small --out models/dinov2/dinov2_vits14.onnx --fp16`.
+     If the file is not in `models/dinov2/` when the image is built, the first Dockerfile stage downloads
+     `facebook/dinov2-small` and exports it during the build (build args `TORCH_INDEX_URL`, `PIP_INDEX_URL`,
+     `HF_ENDPOINT` point it at your mirrors). A build box without internet must have the file in place.
    * OCR: the PP-OCRv6 models ship in the `rapidocr` package; the Arabic model: `python tools/download_ocr_models.py` (add `--medium` for the larger PP-OCRv6 models on GPU) → `models/paddleocr/`. The GPU image sets `CARDAGENT_OCR__USE_GPU=true`. See [OCR.md](OCR.md).
    * VLM (optional): on a connected box `ollama pull qwen2.5vl:7b`, then copy the `~/.ollama/models` folder into the `ollama` volume on the T4 host. Confirm the license on the exact model card.
 4. Inference hosts get **no outbound internet route** (compose `internal: true` network; NSG deny-all egress).
 
 ## 3. Deploy (single T4 host)
 ```bash
-export CARDAGENT_ADMIN_TOKEN=$(openssl rand -hex 24)
-export QDRANT_API_KEY=$(openssl rand -hex 24)
-docker compose -f deploy/docker-compose.yml up -d     # qdrant -> registry-sync (one-shot) -> agent
-CARDAGENT_VLM_ENABLED=true docker compose -f deploy/docker-compose.yml --profile vlm up -d
+cp deploy/.env.example deploy/.env                     # next to the compose file; never commit it
+# fill in QDRANT_API_KEY and CARDAGENT_ADMIN_TOKEN (openssl rand -hex 24)
+docker compose -f deploy/docker-compose.yml up -d --build   # qdrant -> registry-sync (one-shot) -> agent
+# optional VLM: CARDAGENT_VLM_ENABLED=true in deploy/.env, then
+docker compose -f deploy/docker-compose.yml --profile vlm up -d
 curl -s localhost:8080/health/ready                    # registry version, families, reference count
 ```
+**Where settings live under Compose.** Secrets (`QDRANT_API_KEY`, `CARDAGENT_ADMIN_TOKEN`) and
+`CARDAGENT_VLM_ENABLED` go in `deploy/.env`. Compose reads that file from the folder of the compose
+file only (not the repo root, not `config/`). Everything else stays in `config/settings.yaml`, which is
+mounted read-only: edit it, then `docker compose -f deploy/docker-compose.yml restart cardagent`.
+The compose file itself sets `qdrant.url`, `qdrant.api_key`, `api.admin_token`, `vlm.*` and the DINOv2
+ONNX providers (CUDA first), which override the same entries in `settings.yaml`.
 Qdrant runs on the private network only (not published on the host), with an API key. Several
 agent replicas/workers can share it: each picks up card changes within
 `qdrant.refresh_seconds` (default 5 s). For HA run a 3-node Qdrant cluster with

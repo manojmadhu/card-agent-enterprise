@@ -107,4 +107,6 @@ To run them against your Qdrant server: `$env:CARDAGENT_TEST_QDRANT_URL = "http:
 | Admin call answers 401 | The `X-Admin-Token` header does not match the token |
 | Server exits at once / `address already in use` | The port is taken: use another `--port` |
 | Browser console: "blocked by CORS policy" / "No 'Access-Control-Allow-Origin' header" | Set `$env:CARDAGENT_API__CORS_ORIGINS = '["http://localhost:5173"]'` (single quotes outside, double inside) in the terminal that starts the API, then restart it. The origin must match the address bar exactly: `localhost` ≠ `127.0.0.1`, no trailing `/` |
+| `docker compose`: "required variable QDRANT_API_KEY is missing a value" | `Copy-Item deploy\.env.example deploy\.env` and fill in the two values. The file must be in `deploy\` (next to `docker-compose.yml`), not in the repo root or `config\` |
+| `registry-sync` exits: "DINOv2 ONNX model not found" | The image was built from an older Dockerfile. Pull the latest branch and run `docker compose -f deploy/docker-compose.yml up -d --build`: the build now creates the model when `models\dinov2\dinov2_vits14.onnx` is missing (first build needs internet, takes a few minutes) |
 | `make : The term 'make' is not recognized` | The Makefile is for Linux; use the commands in this guide |

@@ -8,3 +8,5 @@ data/run_store/
 data/evaluations/
 registry/.deleted/
 dinov2-small/
+deploy/.env
+.env

@@ -56,6 +56,12 @@ mounted read-only: edit it, then `docker compose -f deploy/docker-compose.yml re
 The compose file itself sets `qdrant.url`, `qdrant.api_key`, `api.admin_token`, `vlm.*` and the DINOv2
 ONNX providers (CUDA first), which override the same entries in `settings.yaml`.
 
+**Published port.** By default the API is published on `127.0.0.1:8080` (this host only). To reach it
+from other machines without a gateway, set `CARDAGENT_PUBLISH_ADDR=0.0.0.0` and
+`CARDAGENT_PUBLISH_PORT=8090` in `deploy/.env` and run `up -d` again; clients then use
+`http://<server>:8090`. The admin token then travels in clear text over the network: allow only trusted
+hosts to that port in the firewall, and add TLS (a gateway or reverse proxy) before production.
+
 Qdrant runs on the private network only (not published on the host), with an API key. Several
 agent replicas/workers can share it: each picks up card changes within
 `qdrant.refresh_seconds` (default 5 s). For HA run a 3-node Qdrant cluster with

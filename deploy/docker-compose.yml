@@ -54,7 +54,10 @@ services:
       - run_store:/app/data/run_store         # photos of validated cards (run history, review queue)
       - evaluations:/app/data/evaluations     # evaluation sets and reports
       - ../models/paddleocr:/app/models/paddleocr:ro   # Arabic OCR model (python tools/download_ocr_models.py)
-    ports: ["127.0.0.1:8080:8080"]           # put behind your internal gateway / mTLS
+    # Host address and port, set in deploy/.env. Default 127.0.0.1:8080 = this machine only.
+    # CARDAGENT_PUBLISH_ADDR=0.0.0.0 + CARDAGENT_PUBLISH_PORT=8090 = other machines on port 8090.
+    # The container always listens on 8080 inside; put a gateway / TLS in front for production.
+    ports: ["${CARDAGENT_PUBLISH_ADDR:-127.0.0.1}:${CARDAGENT_PUBLISH_PORT:-8080}:8080"]
     networks: [edge, private]
     depends_on:
       registry-sync: {condition: service_completed_successfully}

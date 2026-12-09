@@ -103,7 +103,7 @@ def test_front_and_back_are_combined(platform):
     assert [(p["upload"], p["side"], p["status"]) for p in b["photos"]] == [("front", "front", "used"),
                                                                             ("back", "back", "used")]
     assert b["photos"][1]["fields"] == ["card_number"] and b["missing_sides"] == []
-    assert b["schema_version"] == "2.1"
+    assert b["schema_version"] == "2.2"
 
 
 def test_missing_back_asks_for_it(platform):

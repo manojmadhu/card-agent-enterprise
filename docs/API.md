@@ -4,19 +4,21 @@ One API for every operation. Interactive OpenAPI docs: `http://<host>:8080/docs`
 
 * **Open** endpoints need no credentials. **Admin** endpoints need the header `X-Admin-Token: <CARDAGENT_API__ADMIN_TOKEN>`.
   Without a configured token every admin endpoint answers `403`; with a wrong token, `401`.
+* **Client** endpoints (validation) are open until API keys are switched on (`PATCH /v1/access`, section 9);
+  then they need `X-API-Key: <key>` (or the admin token) and answer `401` without it.
 * Errors are `{"detail": "..."}`. `422` = invalid input (nothing changed), `409` = ownership conflict,
   `503` = Qdrant unreachable (retry; header `Retry-After`).
 * Images: `image/jpeg`, `image/png` or `image/webp`, at most `api.max_image_bytes` (8 MB). Otherwise `415` / `413`.
 * **CORS.** A browser app on another origin (e.g. the web console on the Vite dev server) must be listed in
   `api.cors_origins`, e.g. `CARDAGENT_API__CORS_ORIGINS='["http://localhost:5173"]'`. Allowed: methods GET, POST,
-  PUT, PATCH, DELETE; request headers `Content-Type`, `X-Admin-Token`, `Accept`, `Cache-Control`, `Last-Event-ID`;
+  PUT, PATCH, DELETE; request headers `Content-Type`, `X-Admin-Token`, `X-API-Key`, `Accept`, `Cache-Control`, `Last-Event-ID`;
   the browser may read `Retry-After`. No cookies/credentials. `localhost` and `127.0.0.1` are different origins.
   Not needed when the console is served through the same-origin reverse proxy.
 
 | Group | Method | Path | Access |
 |---|---|---|---|
-| Validation | POST | `/v1/cards/validate` | open |
-| | POST | `/v1/cards/validate/stream` | open |
+| Validation | POST | `/v1/cards/validate` | client |
+| | POST | `/v1/cards/validate/stream` | client |
 | | GET | `/v1/pipeline/steps` | open |
 | Cards | GET | `/v1/cards` | open |
 | | GET | `/v1/cards/{family_id}` | open |
@@ -47,6 +49,11 @@ One API for every operation. Interactive OpenAPI docs: `http://<host>:8080/docs`
 | | POST | `/v1/evaluations` | admin |
 | | GET | `/v1/evaluations` | admin |
 | | GET / DELETE | `/v1/evaluations/{evaluation_id}` | admin |
+| AI classification | GET / PATCH / DELETE | `/v1/ai/config` | admin |
+| | POST | `/v1/ai/test` | admin |
+| API keys | GET / PATCH | `/v1/access` | admin |
+| | POST | `/v1/access/keys` | admin |
+| | DELETE | `/v1/access/keys/{key_id}` | admin |
 | Health | GET | `/health/live`, `/health/ready`, `/metrics` | open |
 
 ---
@@ -67,14 +74,15 @@ Query: `store` (default `true`). No photo, or more than 2, answers `422`. Cards 
 are explained in [Two-sided cards](TWO_SIDED_CARDS.md).
 
 * A retry with the same `request_id` **and** the same photos returns the first answer (idempotency
-  cache per process, `api.idempotency_cache_size`). Different photos are always processed.
+  cache per process, `api.idempotency_cache_size`). Different photos are always processed. With API keys,
+  the cache is per key: another client using the same `request_id` gets its own answer.
 * Each decision is recorded as a run (history, review queue, statistics) unless `runs.enabled=false` or
   `?store=false`. The response then carries `run_id`.
 
 Response (`src/cardagent/schemas.py`; `python -m cardagent.schemas` prints the JSON Schema):
 ```json
 {
-  "schema_version": "2.1", "request_id": "t1", "run_id": "5c0f…", "status": "ACCEPT", "reasons": [],
+  "schema_version": "2.2", "request_id": "t1", "run_id": "5c0f…", "status": "ACCEPT", "reasons": [],
   "card": {"family": "ae.fazaa", "family_name": "Fazaa", "country": "AE", "issuer": "Fazaa",
            "family_confidence": 0.93, "variant": "gold", "variant_name": "Fazaa Gold", "variant_confidence": 0.88},
   "fields": {"card_number": {"value": "2210457783", "confidence": 0.95, "source": "ocr_roi", "valid_format": true, "side": "back"},
@@ -87,6 +95,7 @@ Response (`src/cardagent/schemas.py`; `python -m cardagent.schemas` prints the J
               "quality": {"…": "…"}, "reference_id": "…", "inliers": 185, "fields": ["card_number"]}],
   "missing_sides": [],
   "candidates": {"family": [{"id": "ae.fazaa", "score": 0.93, "signals": {"text": 1.0, "embed": 0.7, "geometry": 1.0, "colour": 0.9}}]},
+  "ai": null,
   "model_versions": {"pipeline": "1.0.0", "registry": "…", "embedder": "…", "ocr": "…"},
   "timings_ms": {"quality": 5, "normalise": 18, "ocr_full": 397, "features": 15, "identify": 208, "extract": 558},
   "processing_ms": 1400
@@ -95,11 +104,13 @@ Response (`src/cardagent/schemas.py`; `python -m cardagent.schemas` prints the J
 `status`: `ACCEPT` (automatic), `REVIEW` (a person must decide; the run enters the review queue),
 `REJECT`. Reason codes: `RETAKE_REQUIRED` (+ quality issues), `INVALID_IMAGE`, `UNKNOWN_CARD_TYPE`,
 `AMBIGUOUS_CARD_TYPE`, `AMBIGUOUS_VARIANT`, `FIELD_UNREADABLE:<field>`, `LOW_CONFIDENCE:<field>`,
-`RULE_FAILED:<rule>:<field>`, `CARD_EXPIRED`, and for two-sided cards `SIDE_REQUIRED:<side>`
+`RULE_FAILED:<rule>:<field>`, `CARD_EXPIRED`, for two-sided cards `SIDE_REQUIRED:<side>`
 (REJECT: the card needs a photo of that side — ask for it) and `SIDES_MISMATCH` (REVIEW: the two photos
-show different cards).
+show different cards), and `AI_ASSISTED` (REVIEW: the AI classifier changed which card or variant was
+decided; section 9).
 
-Schema 2.1 is 2.0 plus `photos`, `missing_sides` and `fields.*.side` (additive). `quality` is the main
+Schema 2.2 is 2.1 plus `ai` (null while AI classification is off; section 9). Schema 2.1 is 2.0 plus
+`photos`, `missing_sides` and `fields.*.side`. Both are additive. `quality` is the main
 photo's (the front when there is one). `photos[].status`: `used`, `not_used` (a second photo of the same
 side, or a side the card does not have), `retake` (failed the quality gate), `invalid` (not an image).
 
@@ -287,15 +298,73 @@ The same evaluation from the command line (CI): `python tools/evaluate.py --mani
   reference counts, embedder, OCR, VLM, whether runs are recorded and settings overridden. `503` otherwise.
 * `GET /metrics` — Prometheus: `cardagent_requests_total{status}`, `cardagent_reasons_total{reason}`,
   `cardagent_request_seconds`, `cardagent_stage_seconds{stage}`, `cardagent_vlm_fallback_total`,
-  `cardagent_registry_reloads_total{result}`, and more.
+  `cardagent_registry_reloads_total{result}`, `cardagent_ai_calls_total{status}`,
+  `cardagent_ai_changed_total{what}`, and more.
 
 ## 8. Storage (all in Qdrant)
 | Collection | Content |
 |---|---|
 | `<prefix>_refs` | one point per reference image: vector + family, variant, side, country, sha256, source, ORB keypoints |
-| `<prefix>_families` | card definitions, the store revision/embedder meta point, the settings overrides |
+| `<prefix>_families` | card definitions, the store revision/embedder meta point, the settings overrides, the AI config, the API keys (hashed) |
 | `<prefix>_runs` | runs (payload only; photos in `runs.store_dir`) |
 | `<prefix>_evaluations` | evaluation sets and evaluations (files and reports in `evaluation.store_dir`) |
 
 `prefix` = `qdrant.collection_prefix` (default `cardagent`). Uploaded reference images are also kept
 in `qdrant.reference_store_dir`, so they can be re-embedded after an embedder change.
+
+---
+
+## 9. AI classification and API keys
+Design, modes and setup: [AI_CLASSIFICATION.md](AI_CLASSIFICATION.md). Both are stored in Qdrant and reach
+every replica within `qdrant.refresh_seconds` (5 s), without a restart.
+
+### AI classification (admin)
+| Endpoint | Notes |
+|---|---|
+| `GET /v1/ai/config` | `config` (the key is never returned: `api_key_set`, `api_key_hint` = last 4 characters), `active` (this replica has a working classifier), `circuit_open`, `updated_at`, `allow_public_endpoints` |
+| `PATCH /v1/ai/config` | change some keys. Leaving `api_key` out keeps it; `"api_key": ""` clears it; `null` on another key restores its default. `enabled: true` needs `endpoint` and `model`. The endpoint must be private (`422` otherwise) unless `ai.allow_public_endpoints: true` in settings.yaml |
+| `DELETE /v1/ai/config` | defaults: AI off, connection and key removed |
+| `POST /v1/ai/test` | a tiny text-only request (no card photo) to check endpoint, key and model → `{ok, detail, latency_ms, url, model}`. The body may hold unsaved changes to test before saving |
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | master switch |
+| `provider` | `openai` | `openai` = any OpenAI-compatible server (vLLM, LM Studio, LocalAI, llama.cpp, Ollama `/v1`); `ollama` = Ollama's native API |
+| `endpoint` | — | base URL: `http://vlm:11434/v1`, `http://llm.internal:8000/v1`, or for `ollama` `http://vlm:11434` |
+| `model` | — | e.g. `qwen2.5vl:7b`; must accept images |
+| `api_key` | — | sent as `Authorization: Bearer <key>`; write-only |
+| `mode` | `tie_break` | `tie_break`: asked only when the evidence cannot separate the top candidates; `signal`: asked on every request, weighted extra signal |
+| `weight` | `0.2` | signal mode: AI share of the family / variant score (0–0.5) |
+| `min_confidence` | `0.7` | AI answers below this are ignored |
+| `min_evidence` | `0.3` | tie-break: the AI may only pick a candidate that already scores at least this |
+| `max_candidates` | `5` | candidates shown to the AI |
+| `review_ai_decisions` | `true` | a decision the AI changed gets `AI_ASSISTED` → REVIEW |
+| `send_ocr_text` | `true` | include the OCR text in the prompt |
+| `timeout_s` | `20` | per call; failures open a circuit breaker (`ai.circuit_breaker_*` in settings.yaml) |
+
+```bash
+curl -X PATCH -H "$H" -H "Content-Type: application/json" http://127.0.0.1:8080/v1/ai/config \
+     -d '{"enabled": true, "endpoint": "http://vlm:11434/v1", "model": "qwen2.5vl:7b", "api_key": "<secret>"}'
+curl -X POST -H "$H" http://127.0.0.1:8080/v1/ai/test
+```
+
+Response block `ai` (schema 2.2; `null` while AI classification is off):
+```json
+"ai": {"mode": "tie_break", "model": "qwen2.5vl:7b", "called": true, "calls": 1, "status": "ok",
+       "family": "ae.fazaa", "variant": "gold", "confidence": 0.92, "changed": ["family"], "ms": 1840, "error": null}
+```
+`status`: `ok`, `no_match` (null or an id that was not offered), `low_confidence`, `error`, `circuit_open`.
+Only `ok` answers are used. `changed` lists the decisions that differ from the evidence-only result.
+Candidates the AI saw carry `signals.ai`.
+
+### API keys (admin)
+| Endpoint | Notes |
+|---|---|
+| `GET /v1/access` | `require_api_key`, `keys` (`id`, `name`, `prefix`, `created_at`; never the key or its hash), `header`, `applies_to` |
+| `PATCH /v1/access` | `{"require_api_key": true}` — needs at least one key (`422` otherwise) |
+| `POST /v1/access/keys` | `{"name": "pos-terminals"}` → `201` with `key` (shown **once**), `id`, `prefix` |
+| `DELETE /v1/access/keys/{key_id}` | revoke; `409` for the last key while keys are required; `404` unknown id |
+
+Keys apply to `POST /v1/cards/validate` and `/v1/cards/validate/stream`. Rollout: create keys, give them to
+each client, then switch `require_api_key` on. Keys are 256-bit random (`cak_…`) and stored as SHA-256
+hashes. Over plain HTTP a key can be read on the network: use TLS in production.

@@ -84,6 +84,13 @@ quality:
   brightness_min: 0.15
   brightness_max: 0.92
 
+# AI classification: switched on/off and connected (endpoint, model, secret key, mode) at runtime through
+# the admin API / web console (/v1/ai/config, stored in Qdrant). Only these guard rails live here.
+ai:
+  allow_public_endpoints: false    # the AI endpoint must be private (internal name / private IP) unless true
+  circuit_breaker_failures: 3
+  circuit_breaker_cooldown_s: 60
+
 vlm:
   enabled: false
   kind: ollama                     # ollama | openai  (openai = any OpenAI-compatible server: vLLM, llama.cpp)

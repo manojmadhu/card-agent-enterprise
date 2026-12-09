@@ -16,6 +16,8 @@ LATENCY = Histogram("cardagent_request_seconds", "End-to-end latency",
 STAGE = Histogram("cardagent_stage_seconds", "Per-stage latency", ["stage"],
                   buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5))
 VLM_CALLS = Counter("cardagent_vlm_fallback_total", "Fields resolved by VLM fallback")
+AI_CALLS = Counter("cardagent_ai_calls_total", "AI classification calls", ["status"])
+AI_CHANGED = Counter("cardagent_ai_changed_total", "Decisions the AI classifier changed", ["what"])
 REGISTRY_INFO = Gauge("cardagent_registry_reference_images", "Reference images loaded")
 RELOADS = Counter("cardagent_registry_reloads_total", "Registry reloads", ["result"])
 

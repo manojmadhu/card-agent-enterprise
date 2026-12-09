@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-SCHEMA_VERSION = "2.1"          # 2.1: two-sided cards (photos, missing_sides, field side); additive to 2.0
+SCHEMA_VERSION = "2.2"          # 2.2: optional `ai` block (AI classification); 2.1: two-sided cards. Both additive
 Status = Literal["ACCEPT", "REVIEW", "REJECT"]
 Side = Literal["front", "back"]
 
@@ -75,6 +75,21 @@ class PhotoInfo(BaseModel):
     fields: list[str] = []             # fields read from this photo
 
 
+class AiInfo(BaseModel):
+    """What the optional AI classifier did for this request (absent when AI classification is off)."""
+    mode: Literal["tie_break", "signal"]
+    model: str
+    called: bool = False             # tie_break mode calls the AI only when the evidence is ambiguous
+    calls: int = 0
+    status: str | None = None        # ok | no_match | low_confidence | error | circuit_open (last call)
+    family: str | None = None        # the AI's answer (a candidate id) - not necessarily the decision
+    variant: str | None = None
+    confidence: float = 0.0
+    changed: list[Literal["family", "variant"]] = []   # decisions that differ from the evidence-only result
+    ms: int = 0
+    error: str | None = None
+
+
 class ValidationResult(BaseModel):
     schema_version: str = SCHEMA_VERSION
     request_id: str
@@ -88,6 +103,7 @@ class ValidationResult(BaseModel):
     photos: list[PhotoInfo] = []
     missing_sides: list[Side] = []       # sides the card needs but no usable photo shows
     candidates: dict[str, list[Candidate]] = {}
+    ai: AiInfo | None = None             # schema 2.2
     model_versions: dict[str, str] = {}
     timings_ms: dict[str, int] = {}
     processing_ms: int = 0

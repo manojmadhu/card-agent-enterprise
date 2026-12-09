@@ -25,7 +25,7 @@ from ..observability.telemetry import setup_logging
 from ..settings import get_settings
 from ..store.base import StoreUnavailable
 from .deps import STATE
-from .routes import cards, evaluations, registry, runs, settings, validate
+from .routes import access, ai, cards, evaluations, registry, runs, settings, validate
 
 log = logging.getLogger("cardagent.api")
 PRUNE_EVERY_S = 3600
@@ -85,8 +85,9 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="Card Validation Agent", version=__version__, lifespan=lifespan,
               description="Self-hosted validation of GCC discount and membership cards. "
-                          "Admin endpoints need the X-Admin-Token header.")
-for r in (validate, cards, registry, runs, settings, evaluations):
+                          "Admin endpoints need the X-Admin-Token header. Validation endpoints need X-API-Key "
+                          "once API keys are required (PATCH /v1/access).")
+for r in (validate, cards, registry, runs, settings, evaluations, ai, access):
     app.include_router(r.router)
 
 def cors_options(origins: list[str]) -> dict:
@@ -95,7 +96,7 @@ def cors_options(origins: list[str]) -> dict:
     api.cors_origins empty. No cookies are used (the admin token is a header): credentials stay off."""
     return dict(allow_origins=origins, allow_credentials=False,
                 allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-                allow_headers=["Content-Type", "X-Admin-Token", "Accept", "Cache-Control", "Last-Event-ID"],
+                allow_headers=["Content-Type", "X-Admin-Token", "X-API-Key", "Accept", "Cache-Control", "Last-Event-ID"],
                 expose_headers=["Retry-After", "Content-Disposition"],   # readable by the browser app
                 max_age=3600)                                             # browsers cache the preflight 1 h
 

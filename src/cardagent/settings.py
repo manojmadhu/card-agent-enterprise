@@ -126,6 +126,14 @@ class VlmCfg(BaseModel):
     circuit_breaker_cooldown_s: float = 60
 
 
+class AiCfg(BaseModel):
+    """Startup-only guard rails for AI classification. The connection itself (on/off, endpoint, model,
+    key, mode) is managed at runtime through /v1/ai/config and stored in Qdrant."""
+    allow_public_endpoints: bool = False      # true = the AI endpoint may be outside the private network
+    circuit_breaker_failures: int = Field(3, ge=1)
+    circuit_breaker_cooldown_s: float = Field(60, ge=0)
+
+
 class ApiCfg(BaseModel):
     admin_token: str = ""
     max_image_bytes: int = 8_000_000
@@ -178,6 +186,7 @@ class Settings(BaseSettings):
     scoring: ScoringCfg = ScoringCfg()
     quality: QualityCfg = QualityCfg()
     vlm: VlmCfg = VlmCfg()
+    ai: AiCfg = AiCfg()
     api: ApiCfg = ApiCfg()
     logging: LoggingCfg = LoggingCfg()
 

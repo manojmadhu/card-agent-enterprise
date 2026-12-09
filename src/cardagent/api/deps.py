@@ -31,6 +31,26 @@ def require_admin(x_admin_token: str = Header(default="")):
         raise HTTPException(401, "invalid admin token")
 
 
+def require_client(x_api_key: str = Header(default="", description="API key (when keys are required)"),
+                   x_admin_token: str = Header(default="")) -> str | None:
+    """Validation endpoints: X-API-Key must match a stored key once `require_api_key` is switched on
+    (PATCH /v1/access). The admin token is accepted as well (web console). Returns the key id
+    ("admin" for the admin token, None while keys are not required)."""
+    a = agent()
+    a.refresh_if_changed()                                   # new / revoked keys from other replicas
+    acc = a.access
+    if not acc.require_api_key:
+        return None
+    token = get_settings().api.admin_token
+    if token and x_admin_token and hmac.compare_digest(x_admin_token, token):
+        return "admin"
+    key_id = acc.match(x_api_key)
+    if key_id:
+        return key_id
+    raise HTTPException(401, "missing or invalid API key: send it in the X-API-Key header",
+                        headers={"WWW-Authenticate": "ApiKey"})
+
+
 def audit(action: str, **kw):
     audit_log.info("admin %s", action, extra={"extra_json": {"event": "admin", "action": action, **kw}})
 

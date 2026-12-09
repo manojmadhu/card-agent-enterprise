@@ -62,6 +62,10 @@ from other machines without a gateway, set `CARDAGENT_PUBLISH_ADDR=0.0.0.0` and
 `http://<server>:8090`. The admin token then travels in clear text over the network: allow only trusted
 hosts to that port in the firewall, and add TLS (a gateway or reverse proxy) before production.
 
+**API keys for clients.** Validation is open until keys are switched on. Create a key per client
+(`POST /v1/access/keys` or console → Admin → AI & API keys), hand them out, then `PATCH /v1/access
+{"require_api_key": true}`. New, revoked and required keys apply on every replica within 5 s.
+
 Qdrant runs on the private network only (not published on the host), with an API key. Several
 agent replicas/workers can share it: each picks up card changes within
 `qdrant.refresh_seconds` (default 5 s). For HA run a 3-node Qdrant cluster with
@@ -151,6 +155,7 @@ Recommended rollout: shadow mode → assisted (staff confirm) → automatic ACCE
 | `cardagent_stage_seconds{stage}` | find the slow stage |
 | `cardagent_vlm_fallback_total` | sudden rise = OCR degradation |
 | `cardagent_registry_reloads_total{result="failed"}` | any |
+| `cardagent_ai_calls_total{status}` | `error` or `circuit_open` > 0 for 10 min (AI endpoint down; results are evidence-only meanwhile) |
 
 ## 7. Runbook
 | Symptom | Check / action |
@@ -168,6 +173,9 @@ Recommended rollout: shadow mode → assisted (staff confirm) → automatic ACCE
 | Many `FIELD_UNREADABLE` for one variant | ROI wrong for a new print run — fix ROI on the reference; check `ocr.engine` is `paddle`; enable the VLM |
 | Many `RETAKE_REQUIRED` + `IMAGE_BLURRY` | compare `quality.sharpness` with `quality.min_sharpness` in the results; see [OCR.md](OCR.md) |
 | VLM timeouts | circuit breaker opens automatically (decisions degrade to REVIEW); check Ollama GPU memory |
+| AI classification: `ai.status` `error` / `circuit_open` | `POST /v1/ai/test` shows the cause (endpoint unreachable, wrong key, unknown model); results are then evidence-only, nothing else is affected. See [AI_CLASSIFICATION.md](AI_CLASSIFICATION.md) |
+| Many `AI_ASSISTED` in the review queue | expected while `review_ai_decisions` is on: review them, then evaluate before switching it off |
+| Clients get `401` on validation after keys were switched on | the client sends no / a revoked `X-API-Key`; `GET /v1/access` lists the keys; switching `require_api_key` off reopens within 5 s |
 | Latency regression | `cardagent_stage_seconds`; reduce `retrieval.max_verify_refs`; add CPU cores/workers |
 
 ## 8. Issuer verification (`lookup` rule)

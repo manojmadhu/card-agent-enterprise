@@ -23,7 +23,7 @@ from ...observability.telemetry import audit_record
 from ...pipeline.trace import STEPS, StepTrace
 from ...schemas import ValidationResult
 from ...settings import get_settings
-from ..deps import STATE, agent, read_image
+from ..deps import STATE, agent, read_image, require_client
 
 log = logging.getLogger("cardagent.api")
 router = APIRouter(prefix="/v1", tags=["validation"])
@@ -41,23 +41,24 @@ async def read_photos(image: UploadFile | None, front: UploadFile | None, back: 
     return [Photo(await read_image(f), declared, upload) for f, declared, upload in parts]
 
 
-def _cache_key(request_id: str | None, photos: list[Photo]):
+def _cache_key(request_id: str | None, photos: list[Photo], client: str | None = None):
     if not request_id:
         return None
-    h = hashlib.sha256()
+    h = hashlib.sha256(f"client:{client}:".encode() if client else b"")   # one client never gets another's answer
     for ph in photos:
         h.update(f"{ph.upload}:{ph.declared}:".encode())
         h.update(hashlib.sha256(ph.data).digest())
     return request_id, h.hexdigest()
 
 
-def _record(a: CardAgent, result: dict, photos: list[Photo], source: str, store: bool) -> dict:
+def _record(a: CardAgent, result: dict, photos: list[Photo], source: str, store: bool,
+            client: str | None = None) -> dict:
     """Store the run (history + review queue) and log the PII-masked decision."""
     s = get_settings()
     if store and s.runs.enabled:
         result["run_id"] = a.runs.add(result, photos, source)
     log.info("decision", extra={"extra_json": {**audit_record(result, s.logging.mask_pii), "run_id": result.get("run_id"),
-                                               "source": source}})
+                                               "source": source, **({"client": client} if client else {})}})
     return result
 
 
@@ -75,15 +76,16 @@ async def validate(image: UploadFile | None = File(None, description=IMAGE_DOC),
                    request_id: str | None = Form(None, description="your id; a retry with the same id AND the same "
                                                                    "photos returns the first answer"),
                    store: bool = Query(True, description="record in the run history (runs.enabled must be on)"),
-                   a: CardAgent = Depends(agent)):
-    """Validate one card from one photo, or from a photo of each side (at most 2 photos)."""
+                   a: CardAgent = Depends(agent), client: str | None = Depends(require_client)):
+    """Validate one card from one photo, or from a photo of each side (at most 2 photos).
+    Needs X-API-Key once API keys are required (PATCH /v1/access)."""
     photos = await read_photos(image, front, back, images)
     cache = STATE["cache"]
-    key = _cache_key(request_id, photos)
+    key = _cache_key(request_id, photos, client)
     if key and (hit := cache.get(key)) is not None:
         return hit
     result = await run_in_threadpool(lambda: a.process(request_id=request_id, photos=photos))
-    result = await run_in_threadpool(_record, a, result, photos, "api", store)
+    result = await run_in_threadpool(_record, a, result, photos, "api", store, client)
     if key:
         cache.put(key, result)
     return result
@@ -100,7 +102,7 @@ async def validate_stream(image: UploadFile | None = File(None, description=IMAG
                           images: list[UploadFile] | None = File(None, description=IMAGES_DOC),
                           request_id: str | None = Form(None),
                           mode: Literal["delta", "snapshot"] = "delta", store: bool = True,
-                          a: CardAgent = Depends(agent)):
+                          a: CardAgent = Depends(agent), client: str | None = Depends(require_client)):
     """Server-Sent Events: the run step by step (StepState objects, see GET /v1/pipeline/steps).
 
     mode=delta (default): `snapshot` (all steps pending) -> `step` (one StepState each time a step
@@ -122,7 +124,7 @@ async def validate_stream(image: UploadFile | None = File(None, description=IMAG
     async def worker():
         try:
             result = await run_in_threadpool(lambda: a.process(request_id=rid, trace=on_stage, photos=photos))
-            await queue.put(("result", await run_in_threadpool(_record, a, result, photos, "stream", store)))
+            await queue.put(("result", await run_in_threadpool(_record, a, result, photos, "stream", store, client)))
         except Exception as e:                                    # noqa: BLE001 - reported to the client
             log.exception("stream validation failed")
             await queue.put(("error", e))

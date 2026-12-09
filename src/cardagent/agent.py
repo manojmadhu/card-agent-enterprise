@@ -39,6 +39,11 @@ from .store.runtime_settings import RuntimeSettingsStore, apply_overrides
 from .vision import normalise, quality
 from .vision.features import body_colour_rgb, extract_keypoints
 from .vlm.client import VlmClient
+from .ai.assist import blend, candidates_payload
+from .ai.classifier import AiClassifier
+from .ai.config import AiConfig, EndpointNotAllowed, check_endpoint
+from .store.access import Access, AccessStore
+from .store.ai_config import AiConfigStore
 
 log = logging.getLogger(__name__)
 
@@ -88,6 +93,11 @@ class CardAgent:
         self.vlm = VlmClient(settings.vlm) if settings.vlm.enabled else None
         self.store = QdrantCardStore(settings.qdrant, self.embedder, settings.retrieval.orb_features, PROJECT_ROOT)
         self.runtime_settings = RuntimeSettingsStore(self.store)
+        self.ai_store = AiConfigStore(self.store)
+        self.access_store = AccessStore(self.store)
+        self.ai_cfg: AiConfig | None = None                 # loaded with the runtime settings
+        self.ai: AiClassifier | None = None                 # None = AI classification off
+        self.access = Access()
         self.runs = RunStore(self.store, settings.runs, PROJECT_ROOT)
         self.evaluations = EvaluationStore(self.store, settings.evaluation.store_dir, PROJECT_ROOT)
         if settings.qdrant.sync_on_startup:
@@ -107,6 +117,23 @@ class CardAgent:
             log.error("ignoring invalid runtime settings in Qdrant: %s", e)
             self.s = self.base_settings
         self.overrides = overrides
+        self._apply_ai_and_access()
+
+    def _apply_ai_and_access(self) -> None:
+        """AI config and API keys live in Qdrant next to the runtime settings and change at runtime.
+        The classifier is rebuilt only when its config changed (keeps the circuit breaker state)."""
+        cfg = self.ai_store.get()
+        if cfg != self.ai_cfg:
+            self.ai_cfg, self.ai = cfg, None
+            if cfg.ready:
+                try:
+                    check_endpoint(cfg.endpoint, self.base_settings.ai.allow_public_endpoints)
+                    self.ai = AiClassifier(cfg, self.base_settings.ai.circuit_breaker_failures,
+                                           self.base_settings.ai.circuit_breaker_cooldown_s)
+                    log.info("AI classification on: %s %s (%s)", cfg.provider, cfg.model, cfg.mode)
+                except EndpointNotAllowed as e:
+                    log.error("AI classification stays off: %s", e)
+        self.access = self.access_store.get()
 
     # ------------------------------------------------------------------ registry
     def reload(self, rebuild: bool = False) -> dict:
@@ -152,6 +179,7 @@ class CardAgent:
         self.refresh_if_changed()
         s = settings or self.s
         st = self.state                                        # pin state for this request
+        ai = self.ai                                           # and the AI classifier (None = off)
         t0 = time.perf_counter()
         timings: dict[str, int] = {}
 
@@ -194,9 +222,17 @@ class CardAgent:
             fam_cands = [{k: v for k, v in c.items() if k != "photo"} for c in fam_cands]
         mismatch = identify.sides_mismatch([w.ev for w in usable], s.retrieval, s.scoring.sides_mismatch_geometry) \
             if len(usable) > 1 else None
-        ident = identify.Identification(decided and not mismatch, fam_cands[0]["id"] if decided and not mismatch else None,
-                                        fam_cands[0]["score"] if fam_cands else 0.0, margin, fam_cands[:5],
-                                        refs_verified=sum(len(w.ev.geo) for w in usable))
+        family_pick = fam_cands[0]["id"] if decided else None
+        ai_info, ai_ans = None, None
+        if ai is not None:
+            ai_info = {"mode": ai.cfg.mode, "model": ai.cfg.model, "changed": []}
+            if fam_cands and not mismatch:                     # two different cards: no AI, plain REVIEW
+                fam_cands, decided, margin, family_pick, ai_ans = self._ai_family(
+                    ai, ai_info, usable, fam_cands, decided, margin, family_pick, pooled, s, st)
+        pick_score = next((c["score"] for c in fam_cands if c["id"] == family_pick), None) if family_pick else None
+        ident = identify.Identification(decided and not mismatch, family_pick if decided and not mismatch else None,
+                                        pick_score if pick_score is not None else (fam_cands[0]["score"] if fam_cands else 0.0),
+                                        margin, fam_cands[:5], refs_verified=sum(len(w.ev.geo) for w in usable))
         lead = max(range(len(usable)), key=lambda i: per_photo[i][0][0]["score"] if per_photo[i][0] else -1)
         itrace = None
         if trace:
@@ -216,14 +252,30 @@ class CardAgent:
             if len(usable) == 1:
                 var_cands = [{k: x for k, x in c.items() if k != "photo"} for c in var_cands]
             vdec, vmargin = identify._decide(var_cands, s.scoring.variant_min, s.scoring.variant_margin)
+            variant_pick = var_cands[0]["id"] if vdec else None
+            if ai is not None and var_cands:
+                var_cands, vdec, vmargin, variant_pick = self._ai_variant(
+                    ai, ai_info, ai_ans, usable, fam, var_cands, vdec, vmargin, variant_pick, pooled, s, st)
             ident.variant_decided, ident.variant_candidates = vdec, var_cands
-            ident.variant_id = var_cands[0]["id"] if vdec else None
-            ident.variant_score = var_cands[0]["score"] if var_cands else 0.0
+            ident.variant_id = variant_pick if vdec else None
+            ident.variant_score = next((c["score"] for c in var_cands if c["id"] == variant_pick),
+                                       var_cands[0]["score"] if var_cands else 0.0)
             v = fam.variant(ident.variant_id)
             if itrace is not None:
                 itrace["variant_margin"] = vmargin
                 itrace["number_seen"] = usable[0].ev.digits[0] if usable[0].ev.digits else None
                 itrace["ms"]["variant"] = int((time.perf_counter() - tv) * 1000)
+        if ai_info is not None:
+            out["ai"] = ai_info
+            if ai_info.get("calls"):
+                out["model_versions"]["ai"] = ai.cfg.model
+                timings["ai"] = ai_info["ms"]
+            if itrace is not None:
+                itrace["ai"] = ai_info
+            for what in ai_info["changed"]:
+                tm.AI_CHANGED.labels(what).inc()
+            if ai_info["changed"] and ai.cfg.review_ai_decisions:
+                out["_ai_review"] = True                        # applied in _finish, on every exit path
         lap("identify", t)
         emit("done", "identify", {"ident": ident, "trace": itrace, "ref_count": st.ref_count})
 
@@ -418,7 +470,70 @@ class CardAgent:
             return "REJECT", ["CARD_EXPIRED", *reasons]
         return ("REVIEW", reasons) if reasons else ("ACCEPT", [])
 
+    # ------------------------------------------------------------------ AI classification (optional)
+    def _ai_call(self, ai, info, usable, candidates, pooled) -> "object":
+        ans = ai.classify([w.card for w in usable], candidates, pooled.get("text"))
+        tm.AI_CALLS.labels(ans.status).inc()
+        info.update(status=ans.status, family=ans.family, variant=ans.variant, confidence=round(ans.confidence, 3),
+                    error=ans.error, called=True, calls=info.get("calls", 0) + 1, ms=info.get("ms", 0) + ans.ms)
+        return ans
+
+    def _ai_family(self, ai, info, usable, fam_cands, decided, margin, family_pick, pooled, s, st):
+        """tie_break: ask only when the evidence is ambiguous, and accept only a candidate with at least
+        min_evidence. signal: ask every time; the answer is a weighted extra signal, then decide again."""
+        cfg = ai.cfg
+        before = family_pick
+        ask = cfg.mode == "signal" or (not decided and fam_cands[0]["score"] >= cfg.min_evidence)
+        ans = None
+        if ask:
+            ans = self._ai_call(ai, info, usable, candidates_payload(fam_cands, st.families, cfg.max_candidates), pooled)
+            if ans.status == "ok":
+                if cfg.mode == "signal":
+                    fam_cands = blend(fam_cands, ans.family, ans.confidence, cfg.weight)
+                    decided, margin = identify._decide(fam_cands, s.scoring.family_min, s.scoring.family_margin)
+                    family_pick = fam_cands[0]["id"] if decided else None
+                else:
+                    pick = next((c for c in fam_cands if c["id"] == ans.family), None)
+                    if pick is not None and pick["score"] >= cfg.min_evidence:
+                        decided, family_pick = True, pick["id"]
+                    fam_cands = [{**c, "signals": {**c["signals"], "ai": ans.confidence if c["id"] == ans.family else 0.0}}
+                                 for c in fam_cands]
+        if family_pick != before:
+            info["changed"].append("family")
+        return fam_cands, decided, margin, family_pick, ans
+
+    def _ai_variant(self, ai, info, ans, usable, fam, var_cands, vdec, vmargin, variant_pick, pooled, s, st):
+        """Uses the AI's variant from the family call when it named this family; otherwise (tie_break with
+        an ambiguous variant only) asks once more, showing only this family."""
+        cfg = ai.cfg
+        before = variant_pick
+        if ans is None or ans.family != fam.id:
+            # signal mode always asked during the family step: an answer for another family (or none)
+            # gives no opinion on this family's variant. tie_break asks now, but only if the variant is ambiguous.
+            if cfg.mode == "signal" or vdec or var_cands[0]["score"] < cfg.min_evidence:
+                return var_cands, vdec, vmargin, variant_pick
+            ans = self._ai_call(ai, info, usable, candidates_payload([], st.families, 1, only_family=fam.id), pooled)
+        if ans.status != "ok" or ans.family != fam.id or not ans.variant:
+            return var_cands, vdec, vmargin, variant_pick
+        if cfg.mode == "signal":
+            var_cands = blend(var_cands, ans.variant, ans.confidence, cfg.weight)
+            vdec, vmargin = identify._decide(var_cands, s.scoring.variant_min, s.scoring.variant_margin)
+            variant_pick = var_cands[0]["id"] if vdec else None
+        elif not vdec:
+            pick = next((c for c in var_cands if c["id"] == ans.variant), None)
+            if pick is not None and pick["score"] >= cfg.min_evidence:
+                vdec, variant_pick = True, pick["id"]
+            var_cands = [{**c, "signals": {**c["signals"], "ai": ans.confidence if c["id"] == ans.variant else 0.0}}
+                         for c in var_cands]
+        if variant_pick != before:
+            info["changed"].append("variant")
+        return var_cands, vdec, vmargin, variant_pick
+
     def _finish(self, out, status, reasons, t0, timings) -> dict:
+        if out.pop("_ai_review", False):                       # the AI changed the decision: a person checks
+            reasons = [*reasons, "AI_ASSISTED"]
+            if status == "ACCEPT":
+                status = "REVIEW"
         out["status"], out["reasons"] = status, reasons
         out["timings_ms"] = timings
         out["processing_ms"] = int((time.perf_counter() - t0) * 1000)

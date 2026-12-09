@@ -122,6 +122,21 @@ def make_client(cfg: QdrantCfg, root: Path):
                         timeout=int(cfg.timeout_s))
 
 
+def create_collection_once(client, name: str, **kwargs) -> bool:
+    """Create a collection unless it exists; True when this call created it. Several workers starting
+    together on an empty Qdrant race here (both see "missing", one gets 409 "already exists"): the loser
+    carries on instead of failing startup, which made uvicorn stop the whole server."""
+    if client.collection_exists(name):
+        return False
+    try:
+        client.create_collection(name, **kwargs)
+        return True
+    except Exception:
+        if client.collection_exists(name):            # another worker / replica won the race
+            return False
+        raise
+
+
 class QdrantCardStore:
     def __init__(self, cfg: QdrantCfg, embedder, n_features: int, root: Path, client=None,
                  allow_embedder_change: bool = False):
@@ -142,8 +157,7 @@ class QdrantCardStore:
     @_guard
     def ensure_collections(self, allow_embedder_change: bool = False):
         m, c = self.m, self.client
-        if not c.collection_exists(self.fams_col):
-            c.create_collection(self.fams_col, vectors_config={})
+        if create_collection_once(c, self.fams_col, vectors_config={}):
             self._index(self.fams_col, ["kind", "family_id", "source"])
         meta = self._meta()
         if meta and (meta.get("embedder") != self.embedder.name or meta.get("dim") != self.embedder.dim):
@@ -152,10 +166,9 @@ class QdrantCardStore:
                     f"Qdrant collection '{self.refs_col}' was built with embedder {meta.get('embedder')} "
                     f"(dim {meta.get('dim')}) but the service uses {self.embedder.name} (dim {self.embedder.dim}). "
                     "Run: python tools/sync_registry.py --reembed")
-        if not c.collection_exists(self.refs_col):
-            c.create_collection(self.refs_col,
-                                vectors_config=m.VectorParams(size=self.embedder.dim, distance=m.Distance.COSINE),
-                                on_disk_payload=True)       # ORB blobs stay on disk, not in RAM
+        if create_collection_once(c, self.refs_col,
+                                  vectors_config=m.VectorParams(size=self.embedder.dim, distance=m.Distance.COSINE),
+                                  on_disk_payload=True):       # ORB blobs stay on disk, not in RAM
             self._index(self.refs_col, ["family", "variant_key", "source", "sha256", "side_key"])
         else:                                          # collections created before card sides existed
             have = set((c.get_collection(self.refs_col).payload_schema or {}).keys())

@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..settings import RunsCfg
-from .qdrant_store import _guard
+from .qdrant_store import _guard, create_collection_once
 
 log = logging.getLogger(__name__)
 LIST_FIELDS = ["run_id", "request_id", "created_at", "created_iso", "status", "reasons", "family", "variant",
@@ -56,8 +56,7 @@ class RunStore:
 
     @_guard
     def ensure(self):
-        if not self.client.collection_exists(self.col):
-            self.client.create_collection(self.col, vectors_config={})
+        if create_collection_once(self.client, self.col, vectors_config={}):
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 for f in ("status", "family", "review_status", "request_id"):

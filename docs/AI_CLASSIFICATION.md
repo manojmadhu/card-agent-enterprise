@@ -21,7 +21,7 @@ evidence did not see, and it is never asked when two photos show different cards
 |---|---|---|
 | When the AI is asked | only when the evidence cannot separate the top candidates (would be `AMBIGUOUS_CARD_TYPE` / `AMBIGUOUS_VARIANT`) | every request with candidates |
 | How the answer is used | picks among the tied candidates, only one scoring ≥ `min_evidence` | `score = (1 − weight) × evidence + weight × AI` (AI = its confidence for its pick, 0 for the others), then the normal min / margin decision |
-| Latency | added only to ambiguous cards | added to every request (a 7B VLM: about 1–3 s on a T4; measure yours) |
+| Latency | added only to ambiguous cards | added to every request (the model's response time; not yet measured on a T4) |
 | Good for | fewer manual reviews of look-alike programmes | evaluating the AI on all traffic |
 
 In both modes, an answer that is not usable changes nothing: an id that was not offered, `null`, a

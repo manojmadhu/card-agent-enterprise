@@ -49,6 +49,7 @@ class StoreSnapshot:
     refs: RefView
     ref_counts: dict[tuple[str, str], int] = field(default_factory=dict)
     side_counts: dict[tuple[str, str, str], int] = field(default_factory=dict)   # (family, variant, side)
+    layouts: dict[str, dict] = field(default_factory=dict)   # ref_id -> {field: [x0, y0, x1, y1]} marked on that image
 
     @property
     def ref_count(self) -> int:
@@ -79,8 +80,10 @@ class PreparedRef:
     colour: tuple[int, int, int]
 
 
-def _side_mask(fam: CardFamily, side: str):
-    return design_mask([f.roi for f in fam.fields_on(side)], CARD_W, CARD_H)
+def _side_mask(fam: CardFamily, side: str, layout: dict | None = None):
+    """Personal-data regions of this side: the reference image's own field boxes where it has them."""
+    layout = layout or {}
+    return design_mask([layout.get(f.name) or f.roi for f in fam.fields_on(side)], CARD_W, CARD_H)
 
 
 def prepare_reference(card_bgr: np.ndarray, fam: CardFamily, embedder, n_features: int,
@@ -93,9 +96,10 @@ def prepare_reference(card_bgr: np.ndarray, fam: CardFamily, embedder, n_feature
                        body_colour_rgb(img))
 
 
-def reference_keypoints(card_bgr: np.ndarray, fam: CardFamily, n_features: int, side: str = "front") -> Keypoints:
+def reference_keypoints(card_bgr: np.ndarray, fam: CardFamily, n_features: int, side: str = "front",
+                        layout: dict | None = None) -> Keypoints:
     img = cv2.resize(card_bgr, (CARD_W, CARD_H), interpolation=cv2.INTER_AREA)
-    return extract_keypoints(img, n_features, _side_mask(fam, side))
+    return extract_keypoints(img, n_features, _side_mask(fam, side, layout))
 
 
 def keypoints_to_b64(kp: Keypoints) -> str:

@@ -305,7 +305,8 @@ class StepTrace:
                          "regex": spec.regex,
                          "normalise": spec.normalise, "value": f.get("value"), "confidence": f.get("confidence", 0),
                          "source": {"ocr_roi": "ocr"}.get(f.get("source"), f.get("source")), "raw": f.get("raw"),
-                         "iso": iso, "ok": bool(f.get("valid_format"))})
+                         "iso": iso, "ok": bool(f.get("valid_format")),
+                         "box": f.get("box"), "layout": f.get("layout")})
         missing = [r["name"] for r in rows if r["required"] and not r["ok"]]
         if self.multi:
             for ph in d.get("photos", []):

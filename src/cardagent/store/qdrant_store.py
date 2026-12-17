@@ -32,6 +32,7 @@ from ..registry.models import CardFamily
 from ..settings import QdrantCfg
 from ..vision import normalise as normalise_mod
 from ..vision.features import Keypoints
+from ..vision.geometry import CARD_H, CARD_W
 from .base import (PreparedRef, RefHit, StoreSnapshot, StoreUnavailable,  # noqa: F401
                    definition_hash, keypoints_from_b64, keypoints_to_b64, prepare_reference,
                    reference_keypoints, rois_signature)
@@ -42,7 +43,7 @@ log = logging.getLogger(__name__)
 _NS = uuid.UUID("6f1c3f7e-2b7a-4c55-9d0e-6a1f2c9b8e01")
 META_ID = str(uuid.uuid5(_NS, "__meta__"))
 REF_PAYLOAD = ["family", "variant", "variant_key", "side", "country", "sha256", "filename", "image_path",
-               "colour", "source", "added_at"]
+               "colour", "source", "added_at", "layout"]
 HIT_PAYLOAD = ["family", "variant", "side", "colour"]
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp"}
 
@@ -222,7 +223,15 @@ class QdrantCardStore:
             except Exception as e:
                 log.error("skipping invalid family definition %s: %s", rec.payload.get("family_id"), e)
         counts = self.ref_counts()
-        return StoreSnapshot(version, families, KeywordIndex(families), self, counts, self.side_counts(counts))
+        return StoreSnapshot(version, families, KeywordIndex(families), self, counts, self.side_counts(counts),
+                             self.ref_layouts())
+
+    @_guard
+    def ref_layouts(self) -> dict[str, dict]:
+        """ref_id -> field boxes marked or detected on that reference image (only references that have one)."""
+        flt = self.m.Filter(must_not=[self.m.IsEmptyCondition(is_empty=self.m.PayloadField(key="layout"))])
+        return {str(r.id): dict(r.payload["layout"].get("fields") or {})
+                for r in self._scroll(self.refs_col, flt, ["layout"]) if r.payload.get("layout")}
 
     @_guard
     def ref_counts(self) -> dict[tuple[str, str], int]:
@@ -472,21 +481,55 @@ class QdrantCardStore:
                     d.rmdir()
         return n
 
-    def _refresh_keypoints(self, fam: CardFamily) -> int:
+    def reference_card(self, ref: dict) -> np.ndarray | None:
+        """The reference image in the card frame the keypoints (and field boxes) refer to."""
+        p = self._abs(ref["image_path"]) if ref.get("image_path") else None
+        img = cv2.imread(str(p)) if p is not None else None
+        if img is None:
+            return None
+        if ref.get("source") == "api":
+            img, _ = normalise_mod.normalise(img)
+        return cv2.resize(img, (CARD_W, CARD_H), interpolation=cv2.INTER_AREA)
+
+    def _layout_fields(self, ref: dict) -> dict | None:
+        return (ref.get("layout") or {}).get("fields") or None
+
+    def _refresh_keypoints(self, fam: CardFamily, refs: list[dict] | None = None) -> int:
         n = 0
-        for ref in self.list_refs(fam.id):
-            p = self._abs(ref["image_path"])
-            img = cv2.imread(str(p))
+        for ref in (self.list_refs(fam.id) if refs is None else refs):
+            img = self.reference_card(ref)
             if img is None:
-                log.warning("cannot re-extract keypoints for %s: image %s missing", ref["ref_id"], p)
+                log.warning("cannot re-extract keypoints for %s: image %s missing", ref["ref_id"], ref.get("image_path"))
                 continue
-            if ref.get("source") == "api":
-                img, _ = normalise_mod.normalise(img)
-            kp = reference_keypoints(img, fam, self.n_features, ref["side"])
+            kp = reference_keypoints(img, fam, self.n_features, ref["side"], self._layout_fields(ref))
             self.client.set_payload(self.refs_col, {"orb": keypoints_to_b64(kp)}, points=[ref["ref_id"]])
             self._kp.drop([ref["ref_id"]])
             n += 1
         return n
+
+    # ================================================================ admin: field boxes per reference image
+    @_guard
+    def get_ref(self, family_id: str, ref_id: str) -> dict | None:
+        r = self.client.retrieve(self.refs_col, [ref_id], with_payload=REF_PAYLOAD)
+        if not r or r[0].payload.get("family") != family_id:
+            return None
+        return {"ref_id": str(r[0].id), **r[0].payload, "side": r[0].payload.get("side") or "front"}
+
+    @_guard
+    def set_ref_layout(self, fam: CardFamily, ref: dict, fields: dict | None, source: str = "manual",
+                       updated_by: str = "api") -> dict | None:
+        """Store (or with None / {} remove) the field boxes of one reference image, re-extract its
+        keypoints with the matching personal-data mask, and bump the revision (every replica reloads)."""
+        with self._write_lock:
+            if fields:
+                layout = {"fields": fields, "source": source, "updated_at": _now(), "updated_by": updated_by}
+                self.client.set_payload(self.refs_col, {"layout": layout}, points=[ref["ref_id"]])
+            else:
+                layout = None
+                self.client.delete_payload(self.refs_col, keys=["layout"], points=[ref["ref_id"]])
+            self._refresh_keypoints(fam, [{**ref, "layout": layout}])
+            self.bump_revision()
+        return layout
 
 
 def _sha256(data: bytes) -> str:

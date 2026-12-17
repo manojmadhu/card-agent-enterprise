@@ -20,7 +20,8 @@ image ─► [1] quality gate ─► [2] detect + warp card ─► [3] full-card
                family score = w·(text, embed, geometry, colour); needs score ≥ min AND margin ≥ δ
                variant score (inside family) = colour, variant keyword, geometry, embed, number prefix
  [5] ALIGN to best reference with its homography  →  YAML regions land on exact pixels
- [6] EXTRACT fields: region OCR → regex  |  full-text regex  |  self-hosted VLM (re-validated)
+ [6] EXTRACT fields: OCR lines in the field box (box of the matched reference image, else the card's roi)
+     → crop OCR → text beside/below the label → full-text regex → self-hosted VLM (re-validated)
  [7] RULES (card definition): regex, not_expired, date_order, emirates_id_format, luhn, length,
      prefix_matches_variant, lookup
  [8] DECIDE: ACCEPT / REVIEW / REJECT + reason codes → JSON (schema 2.1) + run record (Qdrant) + audit log + metrics
@@ -45,6 +46,7 @@ two different cards → `REVIEW SIDES_MISMATCH`. Full specification: [TWO_SIDED_
 | Exact keyword hit suppresses fuzzy credit | A word that exactly names one programme is not evidence for its look-alikes. |
 | Missing text ≠ negative text | If no programme keyword is readable (glare), weights renormalise to visual signals but ACCEPT requires strong geometry (`geometry_required_without_text`). |
 | Homography alignment before field OCR | Field regions are defined on the reference; alignment makes them exact under tilt/crop. |
+| Fields read from positioned OCR lines, boxes per reference image | A crop that is slightly off cuts text in half; whole lines assigned to a box do not. Print runs with another layout get their own boxes (marked or detected) on their reference images: [FIELD_LAYOUT.md](FIELD_LAYOUT.md). |
 | VLM only as fallback, output re-validated | VLMs can hallucinate plausible numbers; regex + rules have the final word; VLM-sourced fields force REVIEW. |
 | `lookup` rule hook | Reading a card ≠ proving it is active. Register an issuer verifier when available. |
 
@@ -89,8 +91,8 @@ for the next threshold or card change.
   "schema_version": "2.1", "request_id": "abc", "run_id": "5c0f…", "status": "ACCEPT", "reasons": [],
   "card": {"family": "ae.fazaa", "family_name": "Fazaa", "country": "AE", "issuer": "Fazaa",
            "family_confidence": 0.93, "variant": "gold", "variant_name": "Fazaa Gold", "variant_confidence": 0.88},
-  "fields": {"card_number": {"value": "2210457783", "confidence": 0.95, "source": "ocr_roi", "valid_format": true},
-             "expiry_date": {"value": "11/27", "valid_until": "2027-11-30", "confidence": 0.95, "source": "ocr_roi", "valid_format": true}},
+  "fields": {"card_number": {"value": "2210457783", "confidence": 0.95, "source": "ocr_layout", "valid_format": true, "box": [0.055, 0.417, 0.463, 0.516], "layout": "card"},
+             "expiry_date": {"value": "11/27", "valid_until": "2027-11-30", "confidence": 0.95, "source": "ocr_label", "valid_format": true, "box": [0.053, 0.74, 0.266, 0.807], "layout": "reference"}},
   "validation": [{"rule": "not_expired", "field": "expiry_date", "critical": true, "result": "pass", "detail": "valid_until=2027-11-30"}],
   "quality": {"passed": true, "card_detected": true, "rotation": 0, "aligned_to_reference": true, "...": "..."},
   "photos": [{"photo": 0, "upload": "image", "side": "front", "status": "used", "fields": ["card_number", "expiry_date"], "...": "..."}],

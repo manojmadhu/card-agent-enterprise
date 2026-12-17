@@ -111,7 +111,8 @@ def test_missing_back_asks_for_it(platform):
     assert b["status"] == "REJECT" and b["reasons"] == ["SIDE_REQUIRED:back"]
     assert b["card"]["family"] == "ae.gamma" and b["missing_sides"] == ["back"]
     assert b["fields"]["card_number"] == {"value": None, "confidence": 0.0, "source": "none",
-                                          "valid_format": False, "valid_until": None, "side": "back"}
+                                          "valid_format": False, "valid_until": None, "side": "back",
+                                          "box": None, "layout": None}
     rule = next(c for c in b["validation"] if c["field"] == "card_number")
     assert rule["result"] == "skip" and rule["detail"] == "SIDE_NOT_CAPTURED:back"
 

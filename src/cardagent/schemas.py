@@ -25,10 +25,12 @@ class CardInfo(BaseModel):
 class FieldResult(BaseModel):
     value: str | None
     confidence: float
-    source: Literal["ocr_roi", "ocr_fulltext", "vlm", "none"]
+    source: Literal["ocr_layout", "ocr_roi", "ocr_label", "ocr_fulltext", "vlm", "none"]
     valid_format: bool
     valid_until: str | None = None    # ISO date, expiry fields only
     side: Side = "front"               # card side the field is printed on
+    box: list[float] | None = None     # where the value was read: x0,y0,x1,y1 as fractions of the reference card
+    layout: Literal["card", "reference"] | None = None   # field box from the card definition or that reference image
 
 
 class RuleResult(BaseModel):

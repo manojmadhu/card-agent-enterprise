@@ -99,6 +99,12 @@ each ROI on a reference of that side, and upload references per variant **and si
 sides, and evaluation cases with `"files": {"front": …, "back": …}`. Check
 `GET /v1/cards/{id}` → `missing_references` is empty. See [TWO_SIDED_CARDS.md](TWO_SIDED_CARDS.md).
 
+**Field boxes per reference image.** The card's `roi` values are the default boxes. When a print run
+(or a side) places a field elsewhere, give that reference image its own boxes: detect them
+(`POST …/references/{ref_id}/layout/detect`, review `suggested`, then `?save=true`) or mark them
+(`PUT …/references/{ref_id}/layout`, or the console). Photos matched to that reference are read with
+its boxes. See [FIELD_LAYOUT.md](FIELD_LAYOUT.md).
+
 **A. Through the API (default)**
 ```bash
 H="X-Admin-Token: $CARDAGENT_ADMIN_TOKEN"
@@ -165,7 +171,7 @@ Recommended rollout: shadow mode → assisted (staff confirm) → automatic ACCE
 | `SIDES_MISMATCH` on genuine cards | the back references are missing or show another design: check `reference_images_by_side`; raise `scoring.sides_mismatch_geometry` only after a what-if evaluation |
 | Review queue grows | `GET /v1/stats` → `top_reasons`; tune thresholds with a what-if evaluation, or add references for the family |
 | Many `AMBIGUOUS_CARD_TYPE` for two programmes | add negative keywords; add more distinctive references; check colours |
-| Many `FIELD_UNREADABLE` for one variant | ROI wrong for a new print run — fix ROI on the reference; check `ocr.engine` is `paddle`; enable the VLM |
+| Many `FIELD_UNREADABLE` for one variant | the print run places fields elsewhere: look at `fields.*.box`/`source` in a few results, then **detect the field boxes on its reference images** (`POST …/references/{ref_id}/layout/detect?save=true`, or the console's *Field layout* editor) and correct any box by hand; check `ocr.engine` is `paddle`; enable the VLM. See [FIELD_LAYOUT.md](FIELD_LAYOUT.md) |
 | Many `RETAKE_REQUIRED` + `IMAGE_BLURRY` | compare `quality.sharpness` with `quality.min_sharpness` in the results; see [OCR.md](OCR.md) |
 | VLM timeouts | circuit breaker opens automatically (decisions degrade to REVIEW); check Ollama GPU memory |
 | Latency regression | `cardagent_stage_seconds`; reduce `retrieval.max_verify_refs`; add CPU cores/workers |

@@ -28,9 +28,16 @@ log = logging.getLogger("cardagent.ocr")
 class OcrEngine(Protocol):
     name: str
 
-    def read_full(self, img_bgr: np.ndarray) -> dict: ...          # {"tokens","text","mean_conf"}
+    def read_full(self, img_bgr: np.ndarray) -> dict: ...          # {"tokens","text","mean_conf","lines"}
+    # lines: [{"text", "conf", "box": [x0, y0, x1, y1]}] - box as fractions of the image (layout extraction)
 
     def read_line(self, img_bgr: np.ndarray, script: str = "latin") -> tuple[str, float]: ...
+
+
+def _norm_box(xs, ys, w: int, h: int) -> list[float]:
+    """Axis-aligned box of the points as fractions of the image, clipped to [0, 1]."""
+    x0, y0, x1, y1 = float(min(xs)) / w, float(min(ys)) / h, float(max(xs)) / w, float(max(ys)) / h
+    return [round(max(0.0, x0), 4), round(max(0.0, y0), 4), round(min(1.0, x1), 4), round(min(1.0, y1), 4)]
 
 
 def _binarise(img_bgr, invert: bool, upscale: float = 1.0) -> np.ndarray:
@@ -72,16 +79,27 @@ class TesseractOcr:
         self.name = f"tesseract-{pytesseract.get_tesseract_version()}"
 
     def read_full(self, img_bgr):
-        tokens, confs = [], []
+        tokens, confs, lines = [], [], []
+        h, w = img_bgr.shape[:2]
         for inv in (False, True):   # dark-on-light and light-on-dark cards
             d = self._t.image_to_data(_binarise(img_bgr, inv), lang=self.lang, config="--psm 11",
                                       output_type=self._t.Output.DICT)
-            for t, c in zip(d["text"], d["conf"]):
+            groups: dict[tuple, list[int]] = {}
+            for i, (t, c) in enumerate(zip(d["text"], d["conf"])):
                 t = t.strip()
                 if t and float(c) > 30:
                     tokens.append(t.upper())
                     confs.append(float(c) / 100)
-        return {"tokens": tokens, "text": " ".join(tokens), "mean_conf": float(np.mean(confs)) if confs else 0.0}
+                    groups.setdefault((d["block_num"][i], d["par_num"][i], d["line_num"][i]), []).append(i)
+            for idx in groups.values():                  # words of one printed line, left to right
+                idx.sort(key=lambda i: d["left"][i])
+                xs = [d["left"][i] for i in idx] + [d["left"][i] + d["width"][i] for i in idx]
+                ys = [d["top"][i] for i in idx] + [d["top"][i] + d["height"][i] for i in idx]
+                lines.append({"text": " ".join(d["text"][i].strip() for i in idx),
+                              "conf": round(float(np.mean([float(d["conf"][i]) for i in idx])) / 100, 3),
+                              "box": _norm_box(xs, ys, w, h)})
+        return {"tokens": tokens, "text": " ".join(tokens), "mean_conf": float(np.mean(confs)) if confs else 0.0,
+                "lines": lines}
 
     def read_line(self, img_bgr, script="latin"):
         lang = "ara" if script == "arabic" else "eng"
@@ -212,8 +230,9 @@ class PaddleOcrEngine:
             return "", 0.0
         return str(r.txts[0]).strip(), float(r.scores[0])
 
-    def _lines(self, img_bgr: np.ndarray, arabic: bool) -> list[tuple[str, float]]:
+    def _lines(self, img_bgr: np.ndarray, arabic: bool) -> list[tuple[str, float, list[float]]]:
         r = self._latin(img_bgr, use_det=True, use_cls=False, use_rec=True)
+        h, w = img_bgr.shape[:2]
         out = []
         for txt, score, box in zip(r.txts or (), r.scores or (), r.boxes if r.boxes is not None else ()):
             txt, score = str(txt).strip(), float(score)
@@ -222,14 +241,15 @@ class PaddleOcrEngine:
                 if _ARABIC.search(at) and asc >= max(self.min_score, score - 0.05):
                     txt, score = at, asc
             if txt:
-                out.append((txt, score))
+                out.append((txt, score, _norm_box([p[0] for p in box], [p[1] for p in box], w, h)))
         return out
 
     def read_full(self, img_bgr):
         lines = self._lines(img_bgr, arabic=True)
-        tokens = [w.upper() for t, c in lines if c >= self.min_score for w in t.split()]
-        confs = [c for _, c in lines]
-        return {"tokens": tokens, "text": " ".join(tokens), "mean_conf": float(np.mean(confs)) if confs else 0.0}
+        tokens = [w.upper() for t, c, _ in lines if c >= self.min_score for w in t.split()]
+        confs = [c for _, c, _ in lines]
+        return {"tokens": tokens, "text": " ".join(tokens), "mean_conf": float(np.mean(confs)) if confs else 0.0,
+                "lines": [{"text": t, "conf": round(c, 3), "box": b} for t, c, b in lines if c >= self.min_score]}
 
     def read_line(self, img_bgr, script="latin"):
         """A field crop (normally one printed line): recognise it directly; when that gives nothing

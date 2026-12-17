@@ -77,8 +77,10 @@ Response (`src/cardagent/schemas.py`; `python -m cardagent.schemas` prints the J
   "schema_version": "2.1", "request_id": "t1", "run_id": "5c0f…", "status": "ACCEPT", "reasons": [],
   "card": {"family": "ae.fazaa", "family_name": "Fazaa", "country": "AE", "issuer": "Fazaa",
            "family_confidence": 0.93, "variant": "gold", "variant_name": "Fazaa Gold", "variant_confidence": 0.88},
-  "fields": {"card_number": {"value": "2210457783", "confidence": 0.95, "source": "ocr_roi", "valid_format": true, "side": "back"},
-             "expiry_date": {"value": "11/27", "valid_until": "2027-11-30", "confidence": 0.95, "source": "ocr_roi", "valid_format": true, "side": "front"}},
+  "fields": {"card_number": {"value": "2210457783", "confidence": 0.95, "source": "ocr_layout", "valid_format": true, "side": "back",
+                             "box": [0.055, 0.417, 0.463, 0.516], "layout": "reference"},
+             "expiry_date": {"value": "11/27", "valid_until": "2027-11-30", "confidence": 0.95, "source": "ocr_layout", "valid_format": true, "side": "front",
+                             "box": [0.053, 0.74, 0.266, 0.807], "layout": "card"}},
   "validation": [{"rule": "not_expired", "field": "expiry_date", "critical": true, "result": "pass", "detail": "valid_until=2027-11-30"}],
   "quality": {"passed": true, "card_detected": true, "rotation": 0, "aligned_to_reference": true},
   "photos": [{"photo": 0, "upload": "front", "declared": "front", "side": "front", "status": "used", "side_corrected": false,
@@ -98,6 +100,14 @@ Response (`src/cardagent/schemas.py`; `python -m cardagent.schemas` prints the J
 `RULE_FAILED:<rule>:<field>`, `CARD_EXPIRED`, and for two-sided cards `SIDE_REQUIRED:<side>`
 (REJECT: the card needs a photo of that side — ask for it) and `SIDES_MISMATCH` (REVIEW: the two photos
 show different cards).
+
+**Where a value came from.** `fields.*.source` is `ocr_layout` (the OCR line(s) inside the field box),
+`ocr_roi` (a second OCR pass on the crop of the box), `ocr_label` (the text next to or under the field's
+label, e.g. `EXP`), `ocr_fulltext` (the field's pattern found anywhere on the card), `vlm`, or `none`.
+`box` is where the value was read, as `[x0, y0, x1, y1]` fractions of the reference image (`null` for
+`ocr_fulltext`, `vlm` and `none`). `layout` says which boxes were used: `reference` (boxes marked or
+detected on the matched reference image) or `card` (the `roi` of the card definition). See
+[Field layout](FIELD_LAYOUT.md). `box` and `layout` are additive; the schema version is unchanged.
 
 Schema 2.1 is 2.0 plus `photos`, `missing_sides` and `fields.*.side` (additive). `quality` is the main
 photo's (the front when there is one). `photos[].status`: `used`, `not_used` (a second photo of the same
@@ -163,6 +173,10 @@ change hands the card to the API, and later syncs leave it alone. Cards created 
 | `GET /v1/cards/{id}/references` | `sides`, and reference images per variant: `ref_id`, `side`, `filename`, `sha256`, `source`, `added_at` |
 | `POST /v1/cards/{id}/variants/{variant}/references` | multipart `images` (1–20 files). Query `side` (`front` default, or `back`; `422` if the card has no such side) and `detect_card` (default `true`: find and straighten the card in a photo; use `false` for flat scans). Response adds `side` and `reference_images_in_side`. Per file: `created`, `exists` (same image already stored) or `rejected` with an error. `201` if any was created, `422` if all were rejected |
 | `GET /v1/cards/{id}/references/{ref_id}/image` | the stored reference image |
+| `GET /v1/cards/{id}/references/{ref_id}/layout` | the field boxes of this reference image: `layout` (`{fields, source, updated_at, updated_by}` or `null`), `effective` (every field of its side with `box` and `from`: `reference` or `card`), `unknown_fields` (stored boxes of fields that no longer exist) |
+| `PUT /v1/cards/{id}/references/{ref_id}/layout` | body `{"fields": {"holder_name": [x0, y0, x1, y1], …}, "source": "manual"}`; fractions of the reference image, fields of this side only, each at least 1 % wide and high (`422` otherwise). Fields left out use the card's `roi`. `{"fields": {}}` removes the layout. Re-extracts this reference's keypoints |
+| `DELETE /v1/cards/{id}/references/{ref_id}/layout` | back to the card's `roi` for every field |
+| `POST /v1/cards/{id}/references/{ref_id}/layout/detect` | OCR the reference image and suggest a box per field (`suggested`: `found`, `box`, `text`, `confidence`, `method`). `?save=true` stores the boxes that were found (`source: detected`); fields not found keep their current box. Also returns the OCR `lines`. `409` if the image file is missing |
 | `DELETE /v1/cards/{id}/references/{ref_id}` | removes one reference image |
 
 ```bash
@@ -172,6 +186,10 @@ curl -X PUT -H "$H" -H "Content-Type: application/yaml" --data-binary @examples/
 curl -X POST -H "$H" -F images=@gold_1.jpg -F images=@gold_2.jpg \
      http://127.0.0.1:8080/v1/cards/ae.fazaa/variants/gold/references
 curl -X POST -H "$H" -F images=@gold_back_1.jpg "http://127.0.0.1:8080/v1/cards/ae.fazaa/variants/gold/references?side=back"
+# field boxes of one reference image: detect and save, or mark by hand
+curl -X POST -H "$H" "http://127.0.0.1:8080/v1/cards/ae.fazaa/references/$REF/layout/detect?save=true"
+curl -X PUT -H "$H" -H "Content-Type: application/json" -d '{"fields": {"holder_name": [0.05, 0.55, 0.75, 0.68]}}' \
+     http://127.0.0.1:8080/v1/cards/ae.fazaa/references/$REF/layout
 ```
 
 ---

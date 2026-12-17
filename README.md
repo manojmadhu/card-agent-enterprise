@@ -10,6 +10,7 @@ fields, validates them, and returns a strict JSON decision: `ACCEPT` / `REVIEW` 
 - Windows step by step: [docs/SETUP_WINDOWS.md](docs/SETUP_WINDOWS.md)
 - Cards with data on both sides (design + client/web-console specification): [docs/TWO_SIDED_CARDS.md](docs/TWO_SIDED_CARDS.md)
 - OCR engines (PaddleOCR default, Tesseract), benchmark, Arabic model: [docs/OCR.md](docs/OCR.md)
+- Field extraction from OCR line positions, field boxes per reference image (marked or detected): [docs/FIELD_LAYOUT.md](docs/FIELD_LAYOUT.md)
 
 ## What the platform does
 | Feature | Endpoints |

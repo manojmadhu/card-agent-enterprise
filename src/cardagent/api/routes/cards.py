@@ -15,12 +15,13 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 import yaml
 
 from ...agent import CardAgent
+from ...pipeline import layout as layout_mod
 from ...registry.models import CardFamily
 from ..deps import agent, audit, image_media_type, parse_body, read_image, require_admin
 
@@ -125,7 +126,10 @@ def list_references(family_id: str, a: CardAgent = Depends(agent)):
     keep = ("ref_id", "side", "filename", "sha256", "source", "added_at")
     return {"family": family_id, "sides": fam.side_ids,
             "variants": [{"id": v.id, "name": v.name,
-                          "references": [{k: r.get(k) for k in keep} for r in refs if r["variant"] == v.id]}
+                          "references": [{**{k: r.get(k) for k in keep},
+                                          "layout": "reference" if (r.get("layout") or {}).get("fields") else "card",
+                                          "layout_fields": sorted(((r.get("layout") or {}).get("fields") or {}))}
+                                         for r in refs if r["variant"] == v.id]}
                          for v in fam.variants]}
 
 
@@ -196,3 +200,85 @@ async def delete_reference(family_id: str, ref_id: str, force: bool = False, a: 
     audit("delete_reference", family=family_id, ref_id=ref_id, forced=force)
     return {**out, "reference_images_in_variant": a.state.ref_counts.get((family_id, out["variant"]), 0),
             "registry_version": a.state.version}
+
+
+# ------------------------------------------------------------------------------ field boxes per reference image
+def _ref_or_404(a: CardAgent, family_id: str, ref_id: str) -> tuple[CardFamily, dict]:
+    fam = CardFamily.model_validate(_doc_or_404(a, family_id)["definition"])
+    ref = a.store.get_ref(family_id, ref_id)
+    if ref is None:
+        raise HTTPException(404, f"reference {ref_id} not found in family {family_id}")
+    return fam, ref
+
+
+def _layout_view(a: CardAgent, fam: CardFamily, ref: dict, layout: dict | None) -> dict:
+    fields = (layout or {}).get("fields") or {}
+    return {"family": fam.id, "ref_id": ref["ref_id"], "variant": ref.get("variant"), "side": ref["side"],
+            "layout": layout or None,
+            "effective": layout_mod.effective(fam, ref["side"], fields),
+            "unknown_fields": sorted(set(fields) - {f.name for f in fam.fields_on(ref["side"])}),
+            "registry_version": a.state.version}
+
+
+@router.get("/{family_id}/references/{ref_id}/layout", dependencies=[Depends(require_admin)])
+def get_reference_layout(family_id: str, ref_id: str, a: CardAgent = Depends(agent)):
+    """The field boxes of one reference image: its own (marked or detected) where it has them, the card
+    definition's otherwise (`effective`, with `from`: reference | card)."""
+    fam, ref = _ref_or_404(a, family_id, ref_id)
+    return _layout_view(a, fam, ref, ref.get("layout"))
+
+
+@router.put("/{family_id}/references/{ref_id}/layout", dependencies=[Depends(require_admin)])
+async def put_reference_layout(family_id: str, ref_id: str,
+                               body: dict = Body(..., examples=[{"fields": {"card_number": [0.05, 0.40, 0.75, 0.54]}}]),
+                               a: CardAgent = Depends(agent)):
+    """Mark field boxes on this reference image: {"fields": {"<field>": [x0, y0, x1, y1]}} as fractions
+    of the card. Replaces its boxes; fields left out use the card definition's box. {} = remove all.
+    Optional "source": "manual" (default) or "detected" (saving suggestions from .../layout/detect)."""
+    fam, ref = _ref_or_404(a, family_id, ref_id)
+    source = body.get("source", "manual")
+    if source not in ("manual", "detected"):
+        raise HTTPException(422, 'source must be "manual" or "detected"')
+    try:
+        fields = layout_mod.validate_layout(fam, ref["side"], body.get("fields", {}))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    layout = await run_in_threadpool(a.store.set_ref_layout, fam, ref, fields, source)
+    a.refresh_if_changed(force=True)
+    audit("put_reference_layout", family=family_id, ref_id=ref_id, fields=sorted(fields), source=source)
+    return _layout_view(a, fam, ref, layout)
+
+
+@router.delete("/{family_id}/references/{ref_id}/layout", dependencies=[Depends(require_admin)])
+async def delete_reference_layout(family_id: str, ref_id: str, a: CardAgent = Depends(agent)):
+    """Back to the card definition's boxes for this reference image."""
+    fam, ref = _ref_or_404(a, family_id, ref_id)
+    await run_in_threadpool(a.store.set_ref_layout, fam, ref, None)
+    a.refresh_if_changed(force=True)
+    audit("delete_reference_layout", family=family_id, ref_id=ref_id)
+    return _layout_view(a, fam, ref, None)
+
+
+@router.post("/{family_id}/references/{ref_id}/layout/detect", dependencies=[Depends(require_admin)])
+async def detect_reference_layout(family_id: str, ref_id: str,
+                                  save: bool = Query(False, description="store the boxes that were found"),
+                                  a: CardAgent = Depends(agent)):
+    """Suggest field boxes from this reference image's own OCR: a line matching the field's format, or
+    the text next to its printed label. Nothing is stored unless save=true (then only fields that were
+    found are stored; the others keep the card definition's box)."""
+    fam, ref = _ref_or_404(a, family_id, ref_id)
+    img = await run_in_threadpool(a.store.reference_card, ref)
+    if img is None:
+        raise HTTPException(409, "the reference image file is missing on disk; upload it again")
+    ocr_full = await run_in_threadpool(a.ocr.read_full, img)
+    suggested = layout_mod.detect_layout(fam, ref["side"], ocr_full)
+    found = {k: v["box"] for k, v in suggested.items() if v["found"]}
+    out = {"family": family_id, "ref_id": ref_id, "side": ref["side"], "suggested": suggested,
+           "found": len(found), "fields": len(suggested), "saved": False,
+           "lines": [{"text": ln["text"], "box": ln["box"], "conf": ln["conf"]} for ln in ocr_full.get("lines") or []]}
+    if save and found:
+        layout = await run_in_threadpool(a.store.set_ref_layout, fam, ref, found, "detected")
+        a.refresh_if_changed(force=True)
+        out.update(saved=True, layout=layout)
+    audit("detect_reference_layout", family=family_id, ref_id=ref_id, found=len(found), saved=out["saved"])
+    return out

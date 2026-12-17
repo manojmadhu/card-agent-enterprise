@@ -271,7 +271,8 @@ class CardAgent:
             aligned, did_align = extract.align(w.card, H)
             w.quality["aligned_to_reference"] = did_align
             got = extract.extract_fields(fam, aligned, w.full, self.ocr, self.vlm,
-                                         side=None if len(fam.sides) == 1 else w.side)
+                                         side=None if len(fam.sides) == 1 else w.side, H=H if did_align else None,
+                                         layout=st.layouts.get(ref_id) if ref_id is not None else None)
             w.fields = list(got)
             fields.update(got)
         for f in fam.fields:
@@ -317,6 +318,7 @@ class CardAgent:
         out["fields"] = {}
         for name, f in fields.items():
             fr = {k: f[k] for k in ("value", "confidence", "source", "valid_format", "side")}
+            fr.update(box=f.get("box"), layout=f.get("layout"))
             spec = next(x for x in fam.fields if x.name == name)
             if spec.normalise.startswith("date") and f["valid_format"]:
                 d = rules.parse_expiry(f["value"])

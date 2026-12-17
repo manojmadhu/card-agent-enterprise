@@ -19,6 +19,7 @@ from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Reques
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 import yaml
+import cv2
 
 from ...agent import CardAgent
 from ...pipeline import layout as layout_mod
@@ -134,13 +135,22 @@ def list_references(family_id: str, a: CardAgent = Depends(agent)):
 
 
 @router.get("/{family_id}/references/{ref_id}/image", dependencies=[Depends(require_admin)])
-def reference_image(family_id: str, ref_id: str, a: CardAgent = Depends(agent)):
+def reference_image(family_id: str, ref_id: str,
+                    frame: str = Query("original", pattern="^(original|card)$",
+                                       description="original: the uploaded file; card: straightened to the card "
+                                                   "frame that field boxes (roi, layout) are measured on"),
+                    a: CardAgent = Depends(agent)):
     ref = next((r for r in a.store.list_refs(family_id) if r["ref_id"] == ref_id), None)
     if ref is None or not ref.get("image_path"):
         raise HTTPException(404, f"reference {ref_id} not found in family {family_id}")
     p = a.store._abs(ref["image_path"])
     if not p.exists():
         raise HTTPException(404, "reference image file is missing on disk")
+    if frame == "card":
+        img = a.store.reference_card(ref)
+        if img is None:
+            raise HTTPException(404, "reference image file cannot be read")
+        return Response(cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 92])[1].tobytes(), media_type="image/jpeg")
     with open(p, "rb") as fh:
         media = image_media_type(fh.read(16))
     return FileResponse(p, media_type=media)

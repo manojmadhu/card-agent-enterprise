@@ -177,6 +177,9 @@ def test_other_print_run_fails_with_card_boxes_and_reads_after_detection(loaded)
     client.put(f"/v1/cards/ae.delta/references/{rid2}/layout", json={"fields": {"holder_name": [0.05, 0.78, 0.6, 0.9]}}, headers=ADMIN)
     d = client.post(f"/v1/cards/ae.delta/references/{rid2}/layout/detect", params={"save": "true"}, headers=ADMIN).json()
     assert sorted(d["layout"]["fields"]) == ["card_number", "expiry_date", "holder_name"]
+    img = client.get(f"/v1/cards/ae.delta/references/{rid}/image", params={"frame": "card"}, headers=ADMIN)
+    assert img.status_code == 200 and img.headers["content-type"] == "image/jpeg"
+    assert cv2.imdecode(np.frombuffer(img.content, np.uint8), cv2.IMREAD_COLOR).shape == (cards.H, cards.W, 3)
     v = client.delete(f"/v1/cards/ae.delta/references/{rid}/layout", headers=ADMIN).json()
     assert v["layout"] is None and all(e["from"] == "card" for e in v["effective"].values())
 

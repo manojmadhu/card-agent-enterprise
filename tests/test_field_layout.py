@@ -172,6 +172,11 @@ def test_other_print_run_fails_with_card_boxes_and_reads_after_detection(loaded)
     assert client.put(f"/v1/cards/ae.delta/references/{rid}/layout", json={"fields": {"holder_name": [0.9, 0.1, 0.2, 0.3]}}, headers=ADMIN).status_code == 422
     assert client.get(f"/v1/cards/ae.delta/references/{rid}/layout").status_code == 401
     assert client.get("/v1/cards/ae.delta/references/nope/layout", headers=ADMIN).status_code == 404
+    # detect again with save: found fields are replaced, a hand-marked field that is not found stays
+    rid2 = refs[1]["ref_id"]
+    client.put(f"/v1/cards/ae.delta/references/{rid2}/layout", json={"fields": {"holder_name": [0.05, 0.78, 0.6, 0.9]}}, headers=ADMIN)
+    d = client.post(f"/v1/cards/ae.delta/references/{rid2}/layout/detect", params={"save": "true"}, headers=ADMIN).json()
+    assert sorted(d["layout"]["fields"]) == ["card_number", "expiry_date", "holder_name"]
     v = client.delete(f"/v1/cards/ae.delta/references/{rid}/layout", headers=ADMIN).json()
     assert v["layout"] is None and all(e["from"] == "card" for e in v["effective"].values())
 

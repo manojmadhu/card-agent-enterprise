@@ -265,7 +265,7 @@ async def detect_reference_layout(family_id: str, ref_id: str,
                                   a: CardAgent = Depends(agent)):
     """Suggest field boxes from this reference image's own OCR: a line matching the field's format, or
     the text next to its printed label. Nothing is stored unless save=true (then only fields that were
-    found are stored; the others keep the card definition's box)."""
+    found are stored; the others keep their current box, the reference's own or the card definition's)."""
     fam, ref = _ref_or_404(a, family_id, ref_id)
     img = await run_in_threadpool(a.store.reference_card, ref)
     if img is None:
@@ -277,7 +277,8 @@ async def detect_reference_layout(family_id: str, ref_id: str,
            "found": len(found), "fields": len(suggested), "saved": False,
            "lines": [{"text": ln["text"], "box": ln["box"], "conf": ln["conf"]} for ln in ocr_full.get("lines") or []]}
     if save and found:
-        layout = await run_in_threadpool(a.store.set_ref_layout, fam, ref, found, "detected")
+        keep = {k: v for k, v in ((ref.get("layout") or {}).get("fields") or {}).items() if k in suggested}
+        layout = await run_in_threadpool(a.store.set_ref_layout, fam, ref, {**keep, **found}, "detected")
         a.refresh_if_changed(force=True)
         out.update(saved=True, layout=layout)
     audit("detect_reference_layout", family=family_id, ref_id=ref_id, found=len(found), saved=out["saved"])

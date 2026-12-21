@@ -87,13 +87,13 @@ quality:
 # AI classification: switched on/off and connected (endpoint, model, secret key, mode) at runtime through
 # the admin API / web console (/v1/ai/config, stored in Qdrant). Only these guard rails live here.
 ai:
-  allow_public_endpoints: false    # the AI endpoint must be private (internal name / private IP) unless true
+  allow_public_endpoints: true    # the AI endpoint must be private (internal name / private IP) unless true
   circuit_breaker_failures: 3
   circuit_breaker_cooldown_s: 60
 
 vlm:
-  enabled: false
-  kind: ollama                     # ollama | openai  (openai = any OpenAI-compatible server: vLLM, llama.cpp)
+  enabled: true
+  kind: openai                     # ollama | openai  (openai = any OpenAI-compatible server: vLLM, llama.cpp)
   url: http://vlm:11434            # INTERNAL endpoint only
   model: qwen2.5vl:7b
   timeout_s: 30
@@ -101,11 +101,11 @@ vlm:
   circuit_breaker_cooldown_s: 60
 
 api:
-  admin_token: ""                  # set via CARDAGENT_API__ADMIN_TOKEN; empty = admin endpoints disabled
+  admin_token: "admin-token-change-me"                  # set via CARDAGENT_API__ADMIN_TOKEN; empty = admin endpoints disabled
   max_image_bytes: 8000000
   allowed_content_types: [image/jpeg, image/png, image/webp]
   idempotency_cache_size: 2000     # retries keyed on request_id + image hash; 0 disables the cache
-  cors_origins: []                 # browser origins allowed to call the API (scheme://host:port, no path).
+  cors_origins: ["http://localhost:5173"]                 # browser origins allowed to call the API (scheme://host:port, no path).
                                    # Web console on the Vite dev server: ["http://localhost:5173"], or set
                                    # CARDAGENT_API__CORS_ORIGINS='["http://localhost:5173"]'. Empty behind a same-origin proxy.
 

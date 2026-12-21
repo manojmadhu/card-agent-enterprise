@@ -1,6 +1,6 @@
 # API reference (v1)
 
-One API for every operation. Interactive OpenAPI docs: `http://<host>:8080/docs`.
+One API for every operation. Interactive OpenAPI docs: `http://<host>:8080/docs` (Swagger UI) and `/redoc`; the raw description is `/openapi.json`. Both pages are served from files bundled with the API (`src/cardagent/api/static/docs`), so they work without internet.
 
 * **Open** endpoints need no credentials. **Admin** endpoints need the header `X-Admin-Token: <CARDAGENT_API__ADMIN_TOKEN>`.
   Without a configured token every admin endpoint answers `403`; with a wrong token, `401`.

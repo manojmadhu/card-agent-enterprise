@@ -27,6 +27,7 @@ os.environ.update({
     "CARDAGENT_EMBEDDER__KIND": "classic",
     "CARDAGENT_EMBEDDER__SIMILARITY_FLOOR": "0.55",
     "CARDAGENT_VLM__ENABLED": "false",
+    "CARDAGENT_AI__ALLOW_PUBLIC_ENDPOINTS": "false",   # the tests check the private-network guard
     "CARDAGENT_API__ADMIN_TOKEN": "test-admin-token",
     "CARDAGENT_API__CORS_ORIGINS": "[]",
     "CARDAGENT_LOGGING__JSON": "false",

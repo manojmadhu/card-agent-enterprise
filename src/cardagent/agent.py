@@ -41,6 +41,7 @@ from .vision.features import body_colour_rgb, extract_keypoints
 from .vlm.client import VlmClient
 from .ai.assist import blend, candidates_payload
 from .ai.classifier import AiClassifier
+from .ai.fields import ai_read_fields
 from .ai.config import AiConfig, EndpointNotAllowed, check_endpoint
 from .store.access import Access, AccessStore
 from .store.ai_config import AiConfigStore
@@ -101,6 +102,7 @@ class CardAgent:
         self.access_store = AccessStore(self.store)
         self.ai_cfg: AiConfig | None = None                 # loaded with the runtime settings
         self.ai: AiClassifier | None = None                 # None = AI classification off
+        self.ai_fields: AiClassifier | None = None          # None = AI field extraction off (same connection)
         self.access = Access()
         self.runs = RunStore(self.store, settings.runs, PROJECT_ROOT)
         self.evaluations = EvaluationStore(self.store, settings.evaluation.store_dir, PROJECT_ROOT)
@@ -128,15 +130,18 @@ class CardAgent:
         The classifier is rebuilt only when its config changed (keeps the circuit breaker state)."""
         cfg = self.ai_store.get()
         if cfg != self.ai_cfg:
-            self.ai_cfg, self.ai = cfg, None
-            if cfg.ready:
+            self.ai_cfg, self.ai, self.ai_fields = cfg, None, None
+            if cfg.ready or cfg.fields_ready:
                 try:
                     check_endpoint(cfg.endpoint, self.base_settings.ai.allow_public_endpoints)
-                    self.ai = AiClassifier(cfg, self.base_settings.ai.circuit_breaker_failures,
-                                           self.base_settings.ai.circuit_breaker_cooldown_s)
-                    log.info("AI classification on: %s %s (%s)", cfg.provider, cfg.model, cfg.mode)
+                    client = AiClassifier(cfg, self.base_settings.ai.circuit_breaker_failures,
+                                          self.base_settings.ai.circuit_breaker_cooldown_s)   # one circuit breaker
+                    self.ai = client if cfg.ready else None
+                    self.ai_fields = client if cfg.fields_ready else None
+                    log.info("AI on: %s %s (classification %s, field extraction %s)", cfg.provider, cfg.model,
+                             cfg.mode if cfg.ready else "off", "on" if cfg.fields_ready else "off")
                 except EndpointNotAllowed as e:
-                    log.error("AI classification stays off: %s", e)
+                    log.error("AI stays off: %s", e)
         self.access = self.access_store.get()
         # custom rules: checked after the pipeline, by the validate endpoints (custom_rules.apply_custom_rules)
         self.custom_rules = self.custom_rules_store.get()
@@ -187,6 +192,7 @@ class CardAgent:
         s = settings or self.s
         st = self.state                                        # pin state for this request
         ai = self.ai                                           # and the AI classifier (None = off)
+        ai_fields = self.ai_fields                             # and AI field extraction (None = off)
         t0 = time.perf_counter()
         timings: dict[str, int] = {}
 
@@ -339,10 +345,27 @@ class CardAgent:
                 fields[f.name] = extract.not_captured(f)
         fields = {f.name: fields[f.name] for f in fam.fields}           # definition order
         lap("extract", t)
+        ai_fields_info = None
+        if ai_fields is not None:                      # fallback: fields below the threshold -> the AI model
+            threshold = ai_fields.cfg.fields_threshold
+            threshold = s.scoring.field_min_confidence if threshold is None else threshold
+            ai_fields_info = ai_read_fields(ai_fields, fam, fields, [(w.side, w.full) for w in work if w.side and w.full],
+                                            threshold)
+            out["ai_fields"] = ai_fields_info
+            if ai_fields_info["called"]:
+                out["model_versions"]["ai"] = ai_fields.cfg.model
+                timings["ai_fields"] = ai_fields_info["ms"]
+                tm.AI_FIELD_CALLS.labels(ai_fields_info["status"]).inc()
+            for what in ("filled", "replaced", "confirmed"):
+                tm.AI_FIELDS.labels(what).inc(len(ai_fields_info[what]))
+            tm.AI_FIELDS.labels("rejected").inc(len(ai_fields_info["rejected"]))
+            if ai_fields.cfg.fields_review and (ai_fields_info["filled"] or ai_fields_info["replaced"]):
+                out["_ai_fields_review"] = True                 # applied in _finish
         main = self._main_photo(work)
         out["quality"] = main.quality
         emit("done", "fields", {"family": fam, "fields": fields, "aligned": main.quality.get("aligned_to_reference"),
                                 "align_shift": main.quality.get("align_shift"), "ms": timings["extract"],
+                                "ai_fields": ai_fields_info,
                                 "photos": [{"photo": w.index, "side": w.side, "fields": w.fields,
                                             "aligned": w.quality.get("aligned_to_reference") if w.quality else None}
                                            for w in work], "missing_sides": missing, "side_detail": side_detail})
@@ -541,6 +564,10 @@ class CardAgent:
     def _finish(self, out, status, reasons, t0, timings) -> dict:
         if out.pop("_ai_review", False):                       # the AI changed the decision: a person checks
             reasons = [*reasons, "AI_ASSISTED"]
+            if status == "ACCEPT":
+                status = "REVIEW"
+        if out.pop("_ai_fields_review", False):                # fields_review: AI-read fields are checked by a person
+            reasons = [*reasons, "AI_FIELDS"]
             if status == "ACCEPT":
                 status = "REVIEW"
         out["status"], out["reasons"] = status, reasons

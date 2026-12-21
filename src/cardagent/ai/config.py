@@ -13,6 +13,12 @@ Off (enabled=false, the default) means no AI call and exactly the same results a
 A card whose decision the AI changed gets the reason AI_ASSISTED (-> REVIEW) while
 `review_ai_decisions` is true (default), until an evaluation shows the AI can be trusted.
 
+AI field extraction (fields_enabled, off by default) is a separate switch on the same connection: when a
+field of the recognised card was not read, has the wrong format, or is below the confidence threshold,
+the model is given the full-card OCR text and the programme's field definitions and asked for those
+fields. Every answer is re-checked (the field's regex, fields_min_confidence and, by default, the value
+must appear in the OCR text), so the model cannot invent a value. See docs/AI_CLASSIFICATION.md.
+
 The secret key is write-only: the API returns only whether it is set and its last 4 characters.
 """
 from __future__ import annotations
@@ -43,6 +49,12 @@ class AiConfig(BaseModel):
     review_ai_decisions: bool = True                    # AI changed the decision -> reason AI_ASSISTED (REVIEW)
     send_ocr_text: bool = True                          # include the OCR text in the prompt
     timeout_s: float = Field(20, gt=0, le=120)
+    # AI field extraction (fallback when OCR field extraction is below the threshold)
+    fields_enabled: bool = False                        # independent of `enabled` (classification)
+    fields_threshold: float | None = Field(None, ge=0, le=1)   # None = the decision setting scoring.field_min_confidence
+    fields_min_confidence: float = Field(0.70, ge=0, le=1)     # AI field answers below this are ignored
+    fields_require_in_text: bool = True                 # the value must appear in the OCR text (no invented values)
+    fields_review: bool = False                         # a field read by the AI -> reason AI_FIELDS (REVIEW)
 
     @field_validator("endpoint")
     @classmethod
@@ -58,8 +70,13 @@ class AiConfig(BaseModel):
 
     @property
     def ready(self) -> bool:
-        """Switched on and fully configured."""
+        """AI classification switched on and fully configured."""
         return self.enabled and bool(self.endpoint) and bool(self.model)
+
+    @property
+    def fields_ready(self) -> bool:
+        """AI field extraction switched on and the connection configured."""
+        return self.fields_enabled and bool(self.endpoint) and bool(self.model)
 
 
 SECRET_FIELDS = {"api_key"}
@@ -71,6 +88,7 @@ def public_view(cfg: AiConfig) -> dict:
     d["api_key_set"] = bool(cfg.api_key)
     d["api_key_hint"] = ("…" + cfg.api_key[-4:]) if len(cfg.api_key) >= 8 else ("set" if cfg.api_key else None)
     d["ready"] = cfg.ready
+    d["fields_ready"] = cfg.fields_ready
     return d
 
 

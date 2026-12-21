@@ -18,6 +18,8 @@ STAGE = Histogram("cardagent_stage_seconds", "Per-stage latency", ["stage"],
 VLM_CALLS = Counter("cardagent_vlm_fallback_total", "Fields resolved by VLM fallback")
 AI_CALLS = Counter("cardagent_ai_calls_total", "AI classification calls", ["status"])
 AI_CHANGED = Counter("cardagent_ai_changed_total", "Decisions the AI classifier changed", ["what"])
+AI_FIELD_CALLS = Counter("cardagent_ai_field_calls_total", "AI field extraction calls", ["status"])
+AI_FIELDS = Counter("cardagent_ai_fields_total", "Fields the AI was asked for, by outcome", ["outcome"])
 REGISTRY_INFO = Gauge("cardagent_registry_reference_images", "Reference images loaded")
 RELOADS = Counter("cardagent_registry_reloads_total", "Registry reloads", ["result"])
 

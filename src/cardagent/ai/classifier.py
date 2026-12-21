@@ -150,7 +150,22 @@ class AiClassifier:
                 "url": chat_url(self.cfg), "model": self.cfg.model}
 
     # ------------------------------------------------------------------ transport
-    def _call(self, prompt: str, images_b64: list[str]) -> str:
+    # ------------------------------------------------------------------ field extraction (text only)
+    def ask_json(self, prompt: str, max_tokens: int = 600) -> tuple[dict | None, str, int, str | None]:
+        """A text-only request answered with JSON: (answer, status ok|error|circuit_open, ms, error)."""
+        if self.circuit_open:
+            return None, "circuit_open", 0, None
+        t = time.perf_counter()
+        try:
+            d = parse_json(self._call(prompt, [], max_tokens))
+            self._record(True)
+            return d, "ok", int((time.perf_counter() - t) * 1000), None
+        except Exception as e:                                   # noqa: BLE001 - any failure = no AI answer
+            self._record(False)
+            log.warning("AI field extraction failed: %s", e)
+            return None, "error", int((time.perf_counter() - t) * 1000), str(e)[:300]
+
+    def _call(self, prompt: str, images_b64: list[str], max_tokens: int = 200) -> str:
         c = self.cfg
         if c.provider == "ollama":
             body = {"model": c.model, "prompt": prompt, "stream": False, "format": "json",
@@ -158,7 +173,7 @@ class AiClassifier:
         else:
             content = [{"type": "text", "text": prompt}] + [
                 {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b}"}} for b in images_b64]
-            body = {"model": c.model, "temperature": 0, "max_tokens": 200,
+            body = {"model": c.model, "temperature": 0, "max_tokens": max_tokens,
                     "messages": [{"role": "user", "content": content if images_b64 else prompt}]}
         headers = {"Content-Type": "application/json"}
         if c.api_key:

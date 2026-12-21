@@ -98,6 +98,7 @@ Response (`src/cardagent/schemas.py`; `python -m cardagent.schemas` prints the J
   "missing_sides": [],
   "candidates": {"family": [{"id": "ae.fazaa", "score": 0.93, "signals": {"text": 1.0, "embed": 0.7, "geometry": 1.0, "colour": 0.9}}]},
   "ai": null,
+  "ai_fields": null,
   "model_versions": {"pipeline": "1.0.0", "registry": "…", "embedder": "…", "ocr": "…"},
   "timings_ms": {"quality": 5, "normalise": 18, "ocr_full": 397, "features": 15, "identify": 208, "extract": 558},
   "processing_ms": 1400
@@ -108,18 +109,21 @@ Response (`src/cardagent/schemas.py`; `python -m cardagent.schemas` prints the J
 `AMBIGUOUS_CARD_TYPE`, `AMBIGUOUS_VARIANT`, `FIELD_UNREADABLE:<field>`, `LOW_CONFIDENCE:<field>`,
 `RULE_FAILED:<rule>:<field>`, `CARD_EXPIRED`, for two-sided cards `SIDE_REQUIRED:<side>`
 (REJECT: the card needs a photo of that side — ask for it) and `SIDES_MISMATCH` (REVIEW: the two photos
-show different cards), and `AI_ASSISTED` (REVIEW: the AI classifier changed which card or variant was
-decided; section 9).
+show different cards), `AI_ASSISTED` (REVIEW: the AI classifier changed which card or variant was
+decided; section 9), and `AI_FIELDS` (REVIEW, only with `fields_review`: a field was read by AI field
+extraction; section 9).
 
 **Where a value came from.** `fields.*.source` is `ocr_layout` (the OCR line(s) inside the field box),
 `ocr_roi` (a second OCR pass on the crop of the box), `ocr_label` (the text next to or under the field's
-label, e.g. `EXP`), `ocr_fulltext` (the field's pattern found anywhere on the card), `vlm`, or `none`.
+label, e.g. `EXP`), `ocr_fulltext` (the field's pattern found anywhere on the card), `vlm`, `ai` (AI field
+extraction from the OCR text; section 9), or `none`.
 `box` is where the value was read, as `[x0, y0, x1, y1]` fractions of the reference image (`null` for
-`ocr_fulltext`, `vlm` and `none`). `layout` says which boxes were used: `reference` (boxes marked or
+`ocr_fulltext`, `vlm`, `ai` and `none`). `layout` says which boxes were used: `reference` (boxes marked or
 detected on the matched reference image) or `card` (the `roi` of the card definition). See
 [Field layout](FIELD_LAYOUT.md). `box` and `layout` are additive; they need no new schema version.
 
-Schema 2.2 is 2.1 plus `ai` (null while AI classification is off; section 9). Schema 2.1 is 2.0 plus
+Schema 2.2 is 2.1 plus `ai` (null while AI classification is off; section 9) and, additive, `ai_fields`
+(null while AI field extraction is off). Schema 2.1 is 2.0 plus
 `photos`, `missing_sides` and `fields.*.side`. Both are additive. `quality` is the main
 photo's (the front when there is one). `photos[].status`: `used`, `not_used` (a second photo of the same
 side, or a side the card does not have), `retake` (failed the quality gate), `invalid` (not an image).
@@ -345,9 +349,9 @@ every replica within `qdrant.refresh_seconds` (5 s), without a restart.
 ### AI classification (admin)
 | Endpoint | Notes |
 |---|---|
-| `GET /v1/ai/config` | `config` (the key is never returned: `api_key_set`, `api_key_hint` = last 4 characters), `active` (this replica has a working classifier), `circuit_open`, `updated_at`, `allow_public_endpoints` |
-| `PATCH /v1/ai/config` | change some keys. Leaving `api_key` out keeps it; `"api_key": ""` clears it; `null` on another key restores its default. `enabled: true` needs `endpoint` and `model`. The endpoint must be private (`422` otherwise) unless `ai.allow_public_endpoints: true` in settings.yaml |
-| `DELETE /v1/ai/config` | defaults: AI off, connection and key removed |
+| `GET /v1/ai/config` | `config` (the key is never returned: `api_key_set`, `api_key_hint` = last 4 characters), `active` (this replica has a working classifier), `fields_active` (AI field extraction is working), `circuit_open`, `updated_at`, `allow_public_endpoints` |
+| `PATCH /v1/ai/config` | change some keys. Leaving `api_key` out keeps it; `"api_key": ""` clears it; `null` on another key restores its default. `enabled: true` and `fields_enabled: true` need `endpoint` and `model`. The endpoint must be private (`422` otherwise) unless `ai.allow_public_endpoints: true` in settings.yaml |
+| `DELETE /v1/ai/config` | defaults: both AI features off, connection and key removed |
 | `POST /v1/ai/test` | a tiny text-only request (no card photo) to check endpoint, key and model → `{ok, detail, latency_ms, url, model}`. The body may hold unsaved changes to test before saving |
 
 | Key | Default | Meaning |
@@ -365,6 +369,11 @@ every replica within `qdrant.refresh_seconds` (5 s), without a restart.
 | `review_ai_decisions` | `true` | a decision the AI changed gets `AI_ASSISTED` → REVIEW |
 | `send_ocr_text` | `true` | include the OCR text in the prompt |
 | `timeout_s` | `20` | per call; failures open a circuit breaker (`ai.circuit_breaker_*` in settings.yaml) |
+| `fields_enabled` | `false` | AI field extraction: fields below the threshold are asked from the model with the full-card OCR text |
+| `fields_threshold` | `null` | `null` = the decision setting `scoring.field_min_confidence` |
+| `fields_min_confidence` | `0.7` | AI field answers below this are not used |
+| `fields_require_in_text` | `true` | an AI value must appear in the OCR text |
+| `fields_review` | `false` | a field read by the AI adds `AI_FIELDS` → REVIEW |
 
 ```bash
 curl -X PATCH -H "$H" -H "Content-Type: application/json" http://127.0.0.1:8080/v1/ai/config \
@@ -380,6 +389,13 @@ Response block `ai` (schema 2.2; `null` while AI classification is off):
 `status`: `ok`, `no_match` (null or an id that was not offered), `low_confidence`, `error`, `circuit_open`.
 Only `ok` answers are used. `changed` lists the decisions that differ from the evidence-only result.
 Candidates the AI saw carry `signals.ai`.
+
+Response block `ai_fields` (`null` while AI field extraction is off or no card was recognised):
+```json
+"ai_fields": {"model": "qwen2.5vl:7b", "threshold": 0.55, "called": true, "status": "ok", "asked": ["holder_name"],
+              "filled": ["holder_name"], "replaced": [], "confirmed": [], "rejected": {}, "ms": 910, "error": null}
+```
+Details: [AI_CLASSIFICATION.md](AI_CLASSIFICATION.md#ai-field-extraction-optional-switchable).
 
 ### API keys (admin)
 | Endpoint | Notes |

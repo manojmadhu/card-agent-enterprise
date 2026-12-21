@@ -1,4 +1,4 @@
-# AI classification (optional, switchable)
+# AI classification and AI field extraction (optional, switchable)
 
 An optional extra opinion on **which card** a photo shows, from a self-hosted vision-language model.
 It is **off by default**. While it is off, no AI call is made and every result is exactly what the
@@ -73,6 +73,49 @@ Write-only through the API: responses show only `api_key_set` and the last 4 cha
 logged, and never stored in runs. In Qdrant it is kept in the AI config point (Qdrant is private and needs
 its own API key). Rotate it with `PATCH {"api_key": "<new>"}`; clear it with `"api_key": ""`.
 
-## Not covered
-The AI classifier does not read field values. Unreadable fields still use the separate VLM field fallback
-(`vlm.*` in settings.yaml, unchanged).
+## AI field extraction (optional, switchable)
+A fallback for fields the OCR extraction could not read well enough. Separate switch
+(`fields_enabled`, off by default) on the **same connection** (endpoint, model, key); it works whether AI
+classification is on or off. Console: **AI & API keys → AI field extraction**.
+
+```
+stage 6 field extraction (OCR: layout boxes, crop, label, full text)
+  └─ any field of a photographed side that was not read, has the wrong format, or has a confidence
+     below the threshold?  ── no → nothing is sent
+        yes → ONE text-only request: the full-card OCR text of every used photo ([front side] / [back side],
+              one line per text row) + the definitions of those fields (name, format regex, required)
+            → answer per field {value, confidence}, re-checked:
+                normalised like the OCR value and matching the field's regex
+                confidence >= fields_min_confidence
+                (fields_require_in_text) the value appears in the OCR text, ignoring spaces and punctuation
+            → not read / wrong format: filled · low-confidence reading: replaced only by a different, more
+              confident answer, or confirmed (confidence raised) by the same value
+stage 7 card rules and stage 8 decision run on the result, as before
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `fields_enabled` | `false` | switch; needs `endpoint` and `model` |
+| `fields_threshold` | `null` | fields below this confidence are asked; `null` = the decision setting `scoring.field_min_confidence` (0.55), the threshold behind `LOW_CONFIDENCE:<field>` |
+| `fields_min_confidence` | `0.7` | AI answers below this are not used |
+| `fields_require_in_text` | `true` | the value must appear in the OCR text: the model may pick and clean text, never invent it. Off: a value the OCR did not see at all can be used (only the format and confidence checks remain) |
+| `fields_review` | `false` | a field filled or replaced by the AI adds `AI_FIELDS` → REVIEW |
+
+No photo is sent, only the OCR text, so a text-only model works. Values the AI provided have
+`fields.*.source = "ai"` (`box` null). Errors, timeouts, malformed JSON and the circuit breaker (shared with
+classification) leave the fields as the OCR read them; the decision is then the same as without the
+feature. Off = no call and identical results.
+
+Response block `ai_fields` (additive, schema 2.2; `null` while it is off or no card was recognised):
+```json
+"ai_fields": {"model": "qwen2.5vl:7b", "threshold": 0.55, "called": true, "status": "ok",
+              "asked": ["holder_name"], "filled": ["holder_name"], "replaced": [], "confirmed": [],
+              "rejected": {}, "ms": 910, "error": null}
+```
+`status`: `not_needed` (every field read well enough, no call), `no_text`, `ok`, `error`, `circuit_open`.
+`rejected` gives the reason per field: `not found`, `wrong format`, `low confidence 0.42`,
+`not in the OCR text`, `not more confident than the OCR reading`. Metrics:
+`cardagent_ai_field_calls_total{status}`, `cardagent_ai_fields_total{outcome}`.
+
+The separate image-based VLM field fallback (`vlm.*` in settings.yaml) is unchanged and runs inside
+stage 6, before this step.

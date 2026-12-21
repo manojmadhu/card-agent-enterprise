@@ -319,8 +319,12 @@ class StepTrace:
         summary = (f"{len(rows) - len(missing)}/{len(rows)} extracted · missing {', '.join(missing)}"
                    + ("" if self.s.vlm.enabled else " (VLM fallback off)")) if missing else \
             f"{sum(r['ok'] for r in rows)}/{len(rows)} fields extracted"
+        ai = d.get("ai_fields")
+        if ai and ai.get("called"):
+            used = len(ai["filled"]) + len(ai["replaced"])
+            summary += f" · AI: {used} of {len(ai['asked'])} read" if ai["status"] == "ok" else f" · AI {ai['status']}"
         return [self._set("fields", "warn" if missing else "pass", summary,
-                          {"fields": rows, "vlm": vlm, "aligned_to_reference": d["aligned"],
+                          {"fields": rows, "vlm": vlm, "aligned_to_reference": d["aligned"], "ai_fields": ai,
                            "align_shift": d.get("align_shift"), **extra}, d["ms"])]
 
     def _done_rules(self, d):

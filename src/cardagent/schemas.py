@@ -25,7 +25,7 @@ class CardInfo(BaseModel):
 class FieldResult(BaseModel):
     value: str | None
     confidence: float
-    source: Literal["ocr_layout", "ocr_roi", "ocr_label", "ocr_fulltext", "vlm", "none"]
+    source: Literal["ocr_layout", "ocr_roi", "ocr_label", "ocr_fulltext", "vlm", "ai", "none"]   # ai: AI field extraction
     valid_format: bool
     valid_until: str | None = None    # ISO date, expiry fields only
     side: Side = "front"               # card side the field is printed on
@@ -92,6 +92,21 @@ class AiInfo(BaseModel):
     error: str | None = None
 
 
+class AiFieldsInfo(BaseModel):
+    """What AI field extraction did for this request (absent when it is off or no card was recognised)."""
+    model: str
+    threshold: float                 # fields below this confidence (or not read / wrong format) were asked
+    called: bool = False
+    status: str = "not_needed"       # not_needed | no_text | ok | error | circuit_open
+    asked: list[str] = []
+    filled: list[str] = []           # not read / wrong format before, value from the AI now
+    replaced: list[str] = []         # low-confidence reading replaced by a more confident AI answer
+    confirmed: list[str] = []        # the AI read the same value: confidence raised
+    rejected: dict[str, str] = {}    # field -> why the answer was not used
+    ms: int = 0
+    error: str | None = None
+
+
 class CustomRuleCheck(BaseModel):
     rule: str
     name: str
@@ -140,6 +155,7 @@ class ValidationResult(BaseModel):
     missing_sides: list[Side] = []       # sides the card needs but no usable photo shows
     candidates: dict[str, list[Candidate]] = {}
     ai: AiInfo | None = None             # schema 2.2
+    ai_fields: AiFieldsInfo | None = None   # AI field extraction; additive, schema 2.2
     custom_rules: CustomRulesInfo | None = None   # checked after the pipeline; additive, schema 2.2
     model_versions: dict[str, str] = {}
     timings_ms: dict[str, int] = {}

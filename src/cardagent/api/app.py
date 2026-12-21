@@ -11,12 +11,15 @@ import logging
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 from threading import Lock
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html, get_swagger_ui_oauth2_redirect_html
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from .. import __version__
@@ -25,7 +28,7 @@ from ..observability.telemetry import setup_logging
 from ..settings import get_settings
 from ..store.base import StoreUnavailable
 from .deps import STATE
-from .routes import access, ai, cards, evaluations, registry, runs, settings, validate
+from .routes import access, ai, cards, custom_rules, evaluations, registry, runs, settings, validate
 
 log = logging.getLogger("cardagent.api")
 PRUNE_EVERY_S = 3600
@@ -83,12 +86,40 @@ async def lifespan(_app: FastAPI):
     STATE.clear()
 
 
-app = FastAPI(title="Card Validation Agent", version=__version__, lifespan=lifespan,
+# docs_url/redoc_url off: FastAPI's own pages load Swagger UI / ReDoc from a public CDN, which shows a blank
+# page on a network without internet. The same pages are served below from files bundled with the API.
+app = FastAPI(title="Card Validation Agent", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None,
               description="Self-hosted validation of GCC discount and membership cards. "
                           "Admin endpoints need the X-Admin-Token header. Validation endpoints need X-API-Key "
                           "once API keys are required (PATCH /v1/access).")
-for r in (validate, cards, registry, runs, settings, evaluations, ai, access):
+for r in (validate, cards, registry, runs, settings, evaluations, ai, access, custom_rules):
     app.include_router(r.router)
+
+DOCS_ASSETS = Path(__file__).parent / "static" / "docs"
+app.mount("/docs-assets", StaticFiles(directory=DOCS_ASSETS), name="docs-assets")
+
+
+@app.get("/docs", include_in_schema=False)
+async def swagger_ui(request: Request) -> HTMLResponse:
+    root = request.scope.get("root_path", "")
+    return get_swagger_ui_html(openapi_url=root + app.openapi_url, title=f"{app.title} - API docs",
+                               oauth2_redirect_url=root + "/docs/oauth2-redirect",
+                               swagger_js_url=root + "/docs-assets/swagger-ui-bundle.js",
+                               swagger_css_url=root + "/docs-assets/swagger-ui.css",
+                               swagger_favicon_url=root + "/docs-assets/favicon-32x32.png")
+
+
+@app.get("/docs/oauth2-redirect", include_in_schema=False)
+async def swagger_ui_redirect() -> HTMLResponse:
+    return get_swagger_ui_oauth2_redirect_html()
+
+
+@app.get("/redoc", include_in_schema=False)
+async def redoc(request: Request) -> HTMLResponse:
+    root = request.scope.get("root_path", "")
+    return get_redoc_html(openapi_url=root + app.openapi_url, title=f"{app.title} - API reference",
+                          redoc_js_url=root + "/docs-assets/redoc.standalone.js",
+                          redoc_favicon_url=root + "/docs-assets/favicon-32x32.png", with_google_fonts=False)
 
 def cors_options(origins: list[str]) -> dict:
     """CORS is opt-in: only needed when a browser app (e.g. the web console on the Vite dev server,

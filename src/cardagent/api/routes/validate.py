@@ -4,6 +4,14 @@ Upload fields (multipart), up to 2 photos per request:
   image          one photo, side detected automatically (the original API, unchanged)
   front, back    a photo of that side (the label is trusted unless the photo clearly shows the other side)
   images         1-2 photos, sides detected automatically
+
+Optional request parameters for the custom rules (docs/CUSTOM_RULES.md), form field or query parameter.
+The admin defines them (/v1/rules/custom/parameters); the defaults:
+  expected_card_type   programme id or name (several allowed, comma separated) -> INVALID_CARD_TYPE if not
+  expected_variant     variant id or name                                       -> INVALID_VARIANT if not
+  expected_fields      JSON object of field values, e.g. {"card_number": "2210457783"}
+Custom rules (shared, then the recognised programme's own) are checked after the pipeline, before the
+result is stored and returned.
 """
 from __future__ import annotations
 
@@ -14,11 +22,13 @@ import logging
 import uuid
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
 from ...agent import MAX_PHOTOS, CardAgent, Photo
+from ...custom_rules import CustomRulesConfig, apply_custom_rules, read_expected
+from ...custom_rules.engine import ExpectedError
 from ...observability.telemetry import audit_record
 from ...pipeline.trace import STEPS, StepTrace
 from ...schemas import ValidationResult
@@ -41,10 +51,33 @@ async def read_photos(image: UploadFile | None, front: UploadFile | None, back: 
     return [Photo(await read_image(f), declared, upload) for f, declared, upload in parts]
 
 
-def _cache_key(request_id: str | None, photos: list[Photo], client: str | None = None):
+async def read_expectations(request: Request, a: CardAgent) -> dict:
+    """The request parameters the caller sent for the custom rules, by the configured names (form field
+    first, then query parameter), parsed by type. Empty when none were sent or custom rules are off;
+    422 for a malformed value or a required parameter not sent."""
+    a.refresh_if_changed()
+    cfg = a.custom_rules or CustomRulesConfig()
+    form = await request.form()                                  # already parsed for the photos (cached)
+    values = {k: v for k, v in request.query_params.items()}
+    values.update({k: v for k, v in form.items() if isinstance(v, str)})
+    try:
+        return read_expected(values, cfg)
+    except ExpectedError as e:
+        raise HTTPException(422, str(e)) from None
+
+
+def apply_rules(a: CardAgent, result: dict, expected: dict) -> dict:
+    """Custom rules on the finished pipeline result (the pipeline itself is not involved)."""
+    cfg = a.custom_rules or CustomRulesConfig()
+    return apply_custom_rules(result, cfg, expected, version=a.custom_rules_version)
+
+
+def _cache_key(request_id: str | None, photos: list[Photo], client: str | None = None, expected: dict | None = None):
     if not request_id:
         return None
     h = hashlib.sha256(f"client:{client}:".encode() if client else b"")   # one client never gets another's answer
+    if expected:                                                 # other expectations = another answer
+        h.update(json.dumps(expected, sort_keys=True).encode())
     for ph in photos:
         h.update(f"{ph.upload}:{ph.declared}:".encode())
         h.update(hashlib.sha256(ph.data).digest())
@@ -69,22 +102,29 @@ IMAGES_DOC = "1-2 card photos, sides detected automatically"
 
 
 @router.post("/cards/validate", response_model=ValidationResult)
-async def validate(image: UploadFile | None = File(None, description=IMAGE_DOC),
+async def validate(request: Request, image: UploadFile | None = File(None, description=IMAGE_DOC),
                    front: UploadFile | None = File(None, description=FRONT_DOC),
                    back: UploadFile | None = File(None, description=BACK_DOC),
                    images: list[UploadFile] | None = File(None, description=IMAGES_DOC),
                    request_id: str | None = Form(None, description="your id; a retry with the same id AND the same "
                                                                    "photos returns the first answer"),
+                   expected_card_type: str | None = Form(None, description="custom rules: expected programme "
+                                                                          "(id or name); default parameter name"),
+                   expected_variant: str | None = Form(None, description="custom rules: expected variant (id or name)"),
+                   expected_fields: str | None = Form(None, description='custom rules: JSON object, e.g. '
+                                                                       '{"card_number": "2210457783"}'),
                    store: bool = Query(True, description="record in the run history (runs.enabled must be on)"),
                    a: CardAgent = Depends(agent), client: str | None = Depends(require_client)):
     """Validate one card from one photo, or from a photo of each side (at most 2 photos).
     Needs X-API-Key once API keys are required (PATCH /v1/access)."""
     photos = await read_photos(image, front, back, images)
+    expected = await read_expectations(request, a)
     cache = STATE["cache"]
-    key = _cache_key(request_id, photos, client)
+    key = _cache_key(request_id, photos, client, expected)
     if key and (hit := cache.get(key)) is not None:
         return hit
     result = await run_in_threadpool(lambda: a.process(request_id=request_id, photos=photos))
+    result = apply_rules(a, result, expected)                    # after the pipeline, before it is stored
     result = await run_in_threadpool(_record, a, result, photos, "api", store, client)
     if key:
         cache.put(key, result)
@@ -96,11 +136,16 @@ def _sse(event: str, data) -> str:
 
 
 @router.post("/cards/validate/stream")
-async def validate_stream(image: UploadFile | None = File(None, description=IMAGE_DOC),
+async def validate_stream(request: Request, image: UploadFile | None = File(None, description=IMAGE_DOC),
                           front: UploadFile | None = File(None, description=FRONT_DOC),
                           back: UploadFile | None = File(None, description=BACK_DOC),
                           images: list[UploadFile] | None = File(None, description=IMAGES_DOC),
                           request_id: str | None = Form(None),
+                          expected_card_type: str | None = Form(None, description="custom rules: expected programme "
+                                                                                               "(id or name); default parameter name"),
+                          expected_variant: str | None = Form(None, description="custom rules: expected variant (id or name)"),
+                          expected_fields: str | None = Form(None, description='custom rules: JSON object, e.g. '
+                                                                                            '{"card_number": "2210457783"}'),
                           mode: Literal["delta", "snapshot"] = "delta", store: bool = True,
                           a: CardAgent = Depends(agent), client: str | None = Depends(require_client)):
     """Server-Sent Events: the run step by step (StepState objects, see GET /v1/pipeline/steps).
@@ -112,6 +157,7 @@ async def validate_stream(image: UploadFile | None = File(None, description=IMAG
       `photos` ([{photo, label, side, normalisedUrl}]); per-photo steps are merged (docs/API.md §1).
     Failures after the stream has started arrive as an `error` event. Never served from the cache."""
     photos = await read_photos(image, front, back, images)
+    expected = await read_expectations(request, a)
     rid = request_id or f"req_{uuid.uuid4().hex[:8]}"
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
@@ -124,6 +170,7 @@ async def validate_stream(image: UploadFile | None = File(None, description=IMAG
     async def worker():
         try:
             result = await run_in_threadpool(lambda: a.process(request_id=rid, trace=on_stage, photos=photos))
+            result = apply_rules(a, result, expected)            # after the pipeline, before it is stored
             await queue.put(("result", await run_in_threadpool(_record, a, result, photos, "stream", store, client)))
         except Exception as e:                                    # noqa: BLE001 - reported to the client
             log.exception("stream validation failed")

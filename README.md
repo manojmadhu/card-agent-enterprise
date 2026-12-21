@@ -12,6 +12,7 @@ fields, validates them, and returns a strict JSON decision: `ACCEPT` / `REVIEW` 
 - OCR engines (PaddleOCR default, Tesseract), benchmark, Arabic model: [docs/OCR.md](docs/OCR.md)
 - Optional AI classification (switchable, self-hosted model) and API keys for clients: [docs/AI_CLASSIFICATION.md](docs/AI_CLASSIFICATION.md), [docs/API.md](docs/API.md) §9
 - Field extraction from OCR line positions, field boxes per reference image (marked or detected): [docs/FIELD_LAYOUT.md](docs/FIELD_LAYOUT.md)
+- Custom rules after the pipeline (shared and per-programme rules, admin-defined request parameters): [docs/CUSTOM_RULES.md](docs/CUSTOM_RULES.md)
 
 ## What the platform does
 | Feature | Endpoints |

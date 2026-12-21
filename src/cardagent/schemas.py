@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -92,6 +92,40 @@ class AiInfo(BaseModel):
     error: str | None = None
 
 
+class CustomRuleCheck(BaseModel):
+    rule: str
+    name: str
+    scope: str = "all"                   # "all" (shared rule) or the programme id the rule belongs to
+    target: str | None = None            # programme, variant, country, issuer, field, fields, *_confidence
+    operator: str | None = None
+    passed: bool
+    expected: Any = None
+    actual: Any = None
+    detail: str | None = None
+    outcome: Literal["REJECT", "REVIEW"] | None = None   # failed checks only
+    reason: str | None = None
+    message: str | None = None
+
+
+class PipelineDecision(BaseModel):
+    status: Status
+    reasons: list[str]
+
+
+class CustomRulesInfo(BaseModel):
+    """Custom rules checked after the pipeline (docs/CUSTOM_RULES.md). Present only when a rule applied
+    or the caller sent parameters. The top-level status/reasons are the final decision; `pipeline` is
+    the pipeline's own decision, unchanged."""
+    status: Literal["pass", "fail"]
+    changed: bool                         # the final status differs from the pipeline's
+    programme: str | None = None          # the programme whose rules ran with the shared ones; None = shared only
+    programme_rules: bool = False         # that programme's own rules ran (false: switched off, or no card)
+    pipeline: PipelineDecision
+    expected: dict[str, Any] = {}
+    results: list[CustomRuleCheck] = []
+    version: str | None = None            # when the rules were last changed
+
+
 class ValidationResult(BaseModel):
     schema_version: str = SCHEMA_VERSION
     request_id: str
@@ -106,6 +140,7 @@ class ValidationResult(BaseModel):
     missing_sides: list[Side] = []       # sides the card needs but no usable photo shows
     candidates: dict[str, list[Candidate]] = {}
     ai: AiInfo | None = None             # schema 2.2
+    custom_rules: CustomRulesInfo | None = None   # checked after the pipeline; additive, schema 2.2
     model_versions: dict[str, str] = {}
     timings_ms: dict[str, int] = {}
     processing_ms: int = 0

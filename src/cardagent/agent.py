@@ -44,6 +44,7 @@ from .ai.classifier import AiClassifier
 from .ai.config import AiConfig, EndpointNotAllowed, check_endpoint
 from .store.access import Access, AccessStore
 from .store.ai_config import AiConfigStore
+from .store.custom_rules import CustomRulesStore
 
 log = logging.getLogger(__name__)
 
@@ -94,6 +95,9 @@ class CardAgent:
         self.store = QdrantCardStore(settings.qdrant, self.embedder, settings.retrieval.orb_features, PROJECT_ROOT)
         self.runtime_settings = RuntimeSettingsStore(self.store)
         self.ai_store = AiConfigStore(self.store)
+        self.custom_rules_store = CustomRulesStore(self.store)
+        self.custom_rules = None                            # CustomRulesConfig, loaded with the runtime settings
+        self.custom_rules_version: str | None = None
         self.access_store = AccessStore(self.store)
         self.ai_cfg: AiConfig | None = None                 # loaded with the runtime settings
         self.ai: AiClassifier | None = None                 # None = AI classification off
@@ -134,6 +138,9 @@ class CardAgent:
                 except EndpointNotAllowed as e:
                     log.error("AI classification stays off: %s", e)
         self.access = self.access_store.get()
+        # custom rules: checked after the pipeline, by the validate endpoints (custom_rules.apply_custom_rules)
+        self.custom_rules = self.custom_rules_store.get()
+        self.custom_rules_version = self.custom_rules_store.updated_at()
 
     # ------------------------------------------------------------------ registry
     def reload(self, rebuild: bool = False) -> dict:

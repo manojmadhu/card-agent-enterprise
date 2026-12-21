@@ -95,7 +95,9 @@ class AiInfo(BaseModel):
 class CustomRuleCheck(BaseModel):
     rule: str
     name: str
-    type: str
+    scope: str = "all"                   # "all" (shared rule) or the programme id the rule belongs to
+    target: str | None = None            # programme, variant, country, issuer, field, fields, *_confidence
+    operator: str | None = None
     passed: bool
     expected: Any = None
     actual: Any = None
@@ -112,10 +114,12 @@ class PipelineDecision(BaseModel):
 
 class CustomRulesInfo(BaseModel):
     """Custom rules checked after the pipeline (docs/CUSTOM_RULES.md). Present only when a rule applied
-    or the caller sent expectations. The top-level status/reasons are the final decision; `pipeline` is
+    or the caller sent parameters. The top-level status/reasons are the final decision; `pipeline` is
     the pipeline's own decision, unchanged."""
     status: Literal["pass", "fail"]
     changed: bool                         # the final status differs from the pipeline's
+    programme: str | None = None          # the programme whose rules ran with the shared ones; None = shared only
+    programme_rules: bool = False         # that programme's own rules ran (false: switched off, or no card)
     pipeline: PipelineDecision
     expected: dict[str, Any] = {}
     results: list[CustomRuleCheck] = []

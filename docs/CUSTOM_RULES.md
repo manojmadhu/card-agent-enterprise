@@ -5,47 +5,70 @@ OCR, recognition, field reading, card rules, decision) is not changed and not re
 its result and add to it.
 
 ```
-POST /v1/cards/validate   (+ optional expected_card_type, expected_variant, expected_fields)
+POST /v1/cards/validate   (+ the request parameters you define, e.g. expected_card_type)
   ├─ pipeline              unchanged → status, reasons, card, fields …
-  ├─ custom rules          NEW: check the result; the decision may only get stricter
+  ├─ custom rules          shared rules on for the recognised programme, then that programme's own rules
   ├─ run history, review queue, audit log   (see the final decision)
   └─ response              final decision + custom_rules (with the pipeline's own decision)
 ```
 
-## Two kinds of rule
+## Request parameters
 
-**Expectations sent by the caller** (checked only when the parameter is sent; a request without them is
-decided exactly as before):
+The values a caller may send with the photos, as form fields or query parameters. One list, shared by every
+programme; add, change or remove them in the console (**Custom rules → Request parameters**) or the API.
 
-| Rule | Parameter (default name) | Fails with |
-|---|---|---|
-| `card_type_match` | `expected_card_type`: programme id (`ae.fazaa`), name (`Fazaa`) or short id (`fazaa`); several allowed, comma separated | `INVALID_CARD_TYPE` |
-| `variant_match` | `expected_variant`: variant id (`gold`) or name (`Fazaa Gold`) | `INVALID_VARIANT` |
-| `fields_match` | `expected_fields`: JSON object, e.g. `{"card_number": "2210457783"}` | `INVALID_FIELD_VALUE` |
+| Setting | |
+|---|---|
+| `name` | what the caller sends: letters, digits, `_ . -`, starting with a letter (max 40). Not `image`, `front`, `back`, `images`, `request_id`, `store`, `mode` |
+| `label`, `description`, `example` | shown in the console and on the Validate page |
+| `type` | `text`, `number`, `date` (`YYYY-MM-DD`), `list` (comma separated) or `json` (an object of field → value) |
+| `required` | a request without it is refused (`422`). Applies to **every** programme, so leave it off unless every caller sends it |
 
-Comparisons ignore case, spaces and dashes (`2210 4577-83` = `2210457783`). When an expected card type or
-variant is sent but the card **could not be recognised**, the check fails (`INVALID_CARD_TYPE`,
-`INVALID_VARIANT`).
+Defaults: `expected_card_type` (text), `expected_variant` (text), `expected_fields` (json).
+Renaming a parameter renames it in the rules that use it. Deleting one switches those rules off (they are
+kept; point them at another parameter to use them again). A request without the parameters is decided
+exactly as before.
 
-Send them as form fields (next to the photos) or as query parameters. **The names can be changed**
-(`PATCH /v1/rules/custom {"params": {"card_type": "card_type"}}`, or the console); a renamed parameter is
-read only under its new name. Names already used by the endpoint (`image`, `front`, `back`, `images`,
-`request_id`, `store`, `mode`) are refused.
+## Rules
 
-**Admin rules** (checked on every request, optionally only for some programmes; not listed when they do not
-apply, e.g. no card recognised or another programme):
+Every rule belongs to **all programmes** (`scope: "all"`, shared) or to **one programme** (`scope: "ae.fazaa"`).
+A rule checks one value of the card against a request parameter or a fixed value:
 
-| Type | Settings | Example |
-|---|---|---|
-| `field_required` | `field` | the holder name must have been read |
-| `field_equals` | `field`, `value` | |
-| `field_in` | `field`, `values` | variant must be gold or silver |
-| `field_regex` | `field`, `pattern` (full match) | gold card numbers start with 22: `22\d{8}` |
-| `min_confidence` | `target` (`family`/`variant`), `min` (0–1) | variant confidence at least 0.8 |
-| `expiry_min_days` | `field`, `days` | valid for at least 30 more days |
+| Setting | |
+|---|---|
+| `target` | `programme`, `variant`, `country`, `issuer`, `field` (+ `field`: a field name), `fields` (every field in a JSON parameter), `family_confidence`, `variant_confidence` |
+| `operator` | `equals`, `one_of`, `starts_with`, `contains`, `matches` (regular expression, full match; fixed value only), `on_or_after`, `on_or_before` (date fields), `at_least`, `at_most` (numbers, confidence), `is_read` (the field was read) |
+| `compare` | `parameter` (+ `parameter`) or `value` (+ `value`). Dates may be `today`, `today+30`, `today-7` or `YYYY-MM-DD` |
+| `if_missing` | the parameter was not sent: `skip` (default) or `fail` |
+| `if_unavailable` | no card recognised, or the field was not read: `fail` (default) or `skip` |
+| `outcome` | `REJECT` (default) or `REVIEW` |
+| `reason`, `message` | the code put in `reasons` (default from the target: `INVALID_CARD_TYPE`, `INVALID_VARIANT`, `INVALID_<FIELD>`, `INVALID_DATE`, `FIELD_MISSING`, `LOW_CONFIDENCE`, …) and the text shown |
+| `id`, `name`, `enabled` | |
 
-Every rule has `id`, `name`, `enabled`, `families` (empty = all), `outcome` (`REJECT` default, or `REVIEW`),
-`reason` (code in `reasons`; a default per type) and `message`. Rules are settings, never code.
+Operators allowed per target: programme, variant, country `equals`, `one_of`; issuer also `contains`;
+field every operator (`at_least`/`at_most` compare numbers, `on_or_after`/`on_or_before` dates); fields
+`equals`; confidence `at_least`, `at_most`. Comparisons ignore case, spaces and dashes (`2210 4577-83` = `2210457783`). A
+programme may be named by id (`ae.fazaa`), name (`Fazaa`) or short id (`fazaa`); `equals` on programme or
+variant accepts a comma-separated list (either one).
+
+Default rules (shared): `card_type_match` (programme equals `expected_card_type`), `variant_match`
+(variant equals `expected_variant`), `fields_match` (fields equal `expected_fields`). They do nothing unless
+the caller sends the parameter.
+
+## Programmes
+
+Per programme (`programmes: {"ae.fazaa": {"enabled": true, "shared_off": ["fields_match"]}}`):
+
+* `enabled`: the programme's own rules on or off (shared rules still run).
+* `shared_off`: shared rules switched off for this programme only.
+
+**Which rules run:** the shared rules that are on for the recognised programme, then that programme's own
+rules. No card recognised → shared rules only. A rule that does not apply (parameter not sent with
+`if_missing: skip`, field not read with `if_unavailable: skip`) is not listed.
+
+Copy rules from one programme (or the shared rules) to another: `POST /v1/rules/custom/rules/copy`. In mode
+`add` the copies are added switched off, to review first; in mode `replace` they replace the target's own
+rules, switched on as they were. Copies get new ids (`member-name-esaad`) and are independent.
 
 ## The decision
 
@@ -55,58 +78,70 @@ Every rule has `id`, `name`, `enabled`, `families` (empty = all), `outcome` (`RE
 * `custom_rules.pipeline` holds the pipeline's own `status` and `reasons`, unchanged.
 * The run history, review queue and audit log store the final decision (a rule outcome REVIEW sends the run
   to the review queue).
-* The duplicate-request cache (`request_id`) includes the expectations: the same photos with another
+* The duplicate-request cache (`request_id`) includes the parameters: the same photos with another
   expected card type are checked again.
 * Evaluations and what-if runs measure the pipeline only; custom rules are not applied there.
 
 ```json
 "status": "REJECT",
-"reasons": ["INVALID_CARD_TYPE"],
-"card": {"family": "ae.esaad", ...},
+"reasons": ["INVALID_HOLDER_NAME"],
+"card": {"family": "ae.fazaa", ...},
 "custom_rules": {
   "status": "fail",
   "changed": true,
+  "programme": "ae.fazaa",
+  "programme_rules": true,
   "pipeline": {"status": "ACCEPT", "reasons": []},
-  "expected": {"card_type": "ae.fazaa", "variant": "gold"},
+  "expected": {"expected_card_type": "ae.fazaa", "member_name": "MARIAM YOUSEF"},
   "results": [
-    {"rule": "card_type_match", "name": "Expected card type", "type": "card_type_match", "passed": false,
-     "expected": "ae.fazaa", "actual": "ae.esaad", "detail": "Esaad",
-     "outcome": "REJECT", "reason": "INVALID_CARD_TYPE", "message": "The card is not the expected card type"},
-    {"rule": "variant_match", "name": "Expected variant", "type": "variant_match", "passed": true,
-     "expected": "gold", "actual": "gold", "detail": "Esaad Gold"}
+    {"rule": "card_type_match", "name": "Expected card type", "scope": "all", "target": "programme",
+     "operator": "equals", "passed": true, "expected": "ae.fazaa", "actual": "ae.fazaa", "detail": "Fazaa"},
+    {"rule": "member-name", "name": "Member name matches", "scope": "ae.fazaa", "target": "field",
+     "operator": "equals", "passed": false, "expected": "MARIAM YOUSEF", "actual": "MARIAM YOUSIF",
+     "outcome": "REJECT", "reason": "INVALID_HOLDER_NAME", "message": "The name on the card is not the member's name"}
   ],
   "version": "2026-12-21T11:40:02+00:00"
 }
 ```
-`custom_rules` is `null` when no rule applied and no expectations were sent. Additive; schema 2.2.
+`programme` is the recognised programme whose rules ran with the shared ones (`null`: no card, shared only);
+`programme_rules` is false when that programme's own rules are switched off. `custom_rules` is `null` when
+no rule applied and no parameters were sent. Additive; schema 2.2.
 
 ## Configure
 
-Console: **Quality → Custom rules** (switch, parameter names, rules, *Test on a run*). API (admin token):
+Console: **Quality → Custom rules** (programmes on the left, their rules, shared rules with a switch per
+programme, Copy rules, *Test on a run*) and **Request parameters**. API (admin token):
 
 | | |
 |---|---|
-| `GET /v1/rules/custom` | config, last change, rule types (with required settings and default reasons) |
-| `PUT /v1/rules/custom` | replace `{enabled, params, rules}` |
-| `PATCH /v1/rules/custom` | change `enabled`, `params` (one name at a time) or `rules` |
-| `DELETE /v1/rules/custom` | defaults: on, default names, the three expectation rules |
-| `POST /v1/rules/custom/rules` | add a rule (`409` if the id exists) |
-| `PUT /v1/rules/custom/rules/{id}` / `DELETE …` | replace / remove one rule |
-| `POST /v1/rules/custom/test` | `{run_id | result, expected?, config?}`: check a stored run (its pipeline result) against the stored or unsaved rules; nothing is saved |
+| `GET /v1/rules/custom` | `config`, `updated_at`, `programmes` (per programme: on/off, own and shared rule counts, field names), `parameter_usage`, `options` (targets, operators per target, parameter types, reserved names) |
+| `PUT /v1/rules/custom` | replace `{enabled, parameters, rules, programmes}` |
+| `PATCH /v1/rules/custom` | change some of `enabled`, `parameters`, `rules`, `programmes` |
+| `DELETE /v1/rules/custom` | defaults: on, the three parameters, the three shared rules |
+| `POST /v1/rules/custom/parameters` | add a parameter (`409` if the name exists) |
+| `PUT /v1/rules/custom/parameters/{name}` | change one; a new `name` renames it in the rules |
+| `DELETE /v1/rules/custom/parameters/{name}` | remove one; answers `rules_switched_off` |
+| `POST /v1/rules/custom/rules` | add a rule (`409` if the id exists, `422` for an unknown programme) |
+| `PUT /v1/rules/custom/rules/{id}` / `DELETE …` | replace (also moves it: change `scope`) / remove |
+| `POST /v1/rules/custom/rules/copy` | `{from, to, rules?, mode: add\|replace}`; answers `copied`, `unknown_fields` (copied field rules whose field the target programme does not have) |
+| `PUT /v1/rules/custom/programmes/{id}` | `{enabled, shared_off}` |
+| `POST /v1/rules/custom/test` | `{run_id \| result, expected?, config?}`: check a stored run (its pipeline result) against the stored or unsaved rules; nothing is saved |
 
 ```bash
-H="X-Admin-Token: $ADMIN"
-curl -X PATCH -H "$H" -H "Content-Type: application/json" http://127.0.0.1:8080/v1/rules/custom \
-     -d '{"params": {"card_type": "card_type", "variant": "variant"}}'
-curl -X POST -H "$H" -H "Content-Type: application/json" http://127.0.0.1:8080/v1/rules/custom/rules \
-     -d '{"id": "gold-numbers", "type": "field_regex", "families": ["ae.fazaa"], "field": "card_number",
-          "pattern": "22\\d{8}", "reason": "INVALID_CARD_NUMBER", "message": "Not a gold card number"}'
-curl -X POST -F front=@front.jpg -F back=@back.jpg -F card_type=ae.fazaa -F variant=gold \
-     http://127.0.0.1:8080/v1/cards/validate
+H="X-Admin-Token: $ADMIN"; J="Content-Type: application/json"; U=http://127.0.0.1:8080/v1/rules/custom
+curl -X POST -H "$H" -H "$J" $U/parameters -d '{"name": "member_name", "label": "Member name", "type": "text"}'
+curl -X POST -H "$H" -H "$J" $U/rules -d '{"id": "member-name", "name": "Member name matches",
+     "scope": "ae.fazaa", "target": "field", "field": "holder_name", "operator": "equals",
+     "compare": "parameter", "parameter": "member_name", "if_missing": "skip"}'
+curl -X PUT -H "$H" -H "$J" $U/programmes/ae.esaad -d '{"enabled": true, "shared_off": ["fields_match"]}'
+curl -X POST -F front=@front.jpg -F back=@back.jpg -F expected_card_type=ae.fazaa \
+     -F member_name="MARIAM YOUSEF" http://127.0.0.1:8080/v1/cards/validate
 ```
 
 Stored in Qdrant (one point, `kind=custom_rules`, in the families collection); every worker applies a change
-within `qdrant.refresh_seconds`. Changes are written to the audit log.
+within `qdrant.refresh_seconds`. Changes are written to the audit log. The first format (`params` +
+typed rules such as `field_regex`, `families`) is still accepted and converted when read: a rule for several
+programmes becomes one rule per programme.
 
 ## Code
 `src/cardagent/custom_rules/` (config, engine), `store/custom_rules.py`, `api/routes/custom_rules.py`;

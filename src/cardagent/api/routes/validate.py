@@ -5,12 +5,13 @@ Upload fields (multipart), up to 2 photos per request:
   front, back    a photo of that side (the label is trusted unless the photo clearly shows the other side)
   images         1-2 photos, sides detected automatically
 
-Optional expectations (custom rules, docs/CUSTOM_RULES.md), form field or query parameter; the names
-below are the defaults and can be renamed in PUT /v1/rules/custom:
+Optional request parameters for the custom rules (docs/CUSTOM_RULES.md), form field or query parameter.
+The admin defines them (/v1/rules/custom/parameters); the defaults:
   expected_card_type   programme id or name (several allowed, comma separated) -> INVALID_CARD_TYPE if not
   expected_variant     variant id or name                                       -> INVALID_VARIANT if not
   expected_fields      JSON object of field values, e.g. {"card_number": "2210457783"}
-Custom rules are checked after the pipeline, before the result is stored and returned.
+Custom rules (shared, then the recognised programme's own) are checked after the pipeline, before the
+result is stored and returned.
 """
 from __future__ import annotations
 
@@ -51,8 +52,9 @@ async def read_photos(image: UploadFile | None, front: UploadFile | None, back: 
 
 
 async def read_expectations(request: Request, a: CardAgent) -> dict:
-    """The caller's expectations for the custom rules, under the configured parameter names
-    (form field first, then query parameter). Empty when none were sent or custom rules are off."""
+    """The request parameters the caller sent for the custom rules, by the configured names (form field
+    first, then query parameter), parsed by type. Empty when none were sent or custom rules are off;
+    422 for a malformed value or a required parameter not sent."""
     a.refresh_if_changed()
     cfg = a.custom_rules or CustomRulesConfig()
     form = await request.form()                                  # already parsed for the photos (cached)

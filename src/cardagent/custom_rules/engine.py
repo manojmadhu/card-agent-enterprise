@@ -10,16 +10,16 @@ import re
 from collections.abc import Mapping
 from datetime import date, timedelta
 
-from .config import EXPECTATION_TYPES, CustomRule, CustomRulesConfig
+from .config import CustomRule, CustomRulesConfig
 
 SEVERITY = {"ACCEPT": 0, "REVIEW": 1, "REJECT": 2}
-MAX_EXPECTED_LEN = 200
-MAX_FIELDS_JSON = 4096
+MAX_TEXT = 200
+MAX_JSON = 4096
 MAX_FIELDS = 20
 
 
 class ExpectedError(ValueError):
-    """The caller's expectation parameters are malformed (-> HTTP 422)."""
+    """The caller's request parameters are missing or malformed (-> HTTP 422)."""
 
 
 def _cmp(v) -> str:
@@ -27,145 +27,204 @@ def _cmp(v) -> str:
     return re.sub(r"[\s\-]+", "", str(v)).upper()
 
 
+def _parse(p, raw: str):
+    t = p.type
+    if t == "text":
+        if len(raw) > MAX_TEXT:
+            raise ExpectedError(f"{p.name}: at most {MAX_TEXT} characters")
+        return raw
+    if t == "number":
+        try:
+            return float(raw)
+        except ValueError:
+            raise ExpectedError(f"{p.name}: a number") from None
+    if t == "date":
+        try:
+            return date.fromisoformat(raw).isoformat()
+        except ValueError:
+            raise ExpectedError(f"{p.name}: a date, YYYY-MM-DD") from None
+    if t == "list":
+        items = [x.strip() for x in raw.split(",") if x.strip()]
+        if not items or len(items) > 50 or any(len(x) > MAX_TEXT for x in items):
+            raise ExpectedError(f"{p.name}: a comma-separated list of 1 to 50 values")
+        return items
+    # json
+    if len(raw) > MAX_JSON:
+        raise ExpectedError(f"{p.name}: at most {MAX_JSON} characters")
+    try:
+        obj = json.loads(raw)
+    except json.JSONDecodeError:
+        raise ExpectedError(f'{p.name}: a JSON object, e.g. {{"card_number": "2210457783"}}') from None
+    if not isinstance(obj, dict) or not obj or len(obj) > MAX_FIELDS:
+        raise ExpectedError(f"{p.name}: a JSON object with 1 to {MAX_FIELDS} fields")
+    bad = [k for k, v in obj.items() if not isinstance(v, (str, int, float)) or isinstance(v, bool)]
+    if bad:
+        raise ExpectedError(f"{p.name}: values must be text or numbers ({', '.join(map(str, bad))})")
+    return {str(k): str(v) for k, v in obj.items()}
+
+
 def read_expected(values: Mapping[str, str], cfg: CustomRulesConfig) -> dict:
-    """The caller's expectations from the form fields / query parameters, under the configured names.
-    Returns {"card_type"?: str, "variant"?: str, "fields"?: {name: value}}; empty when none were sent."""
+    """The request parameters the caller sent, by parameter name, parsed by type.
+    Raises ExpectedError for a malformed value or a required parameter not sent."""
     out: dict = {}
     if not cfg.enabled:
         return out
-    p = cfg.params
-    for key, name in (("card_type", p.card_type), ("variant", p.variant)):
-        v = values.get(name)
+    for p in cfg.parameters:
+        v = values.get(p.name)
         if v is None or not str(v).strip():
+            if p.required:
+                raise ExpectedError(f"{p.name} is required")
             continue
-        v = str(v).strip()
-        if len(v) > MAX_EXPECTED_LEN:
-            raise ExpectedError(f"{name}: at most {MAX_EXPECTED_LEN} characters")
-        out[key] = v
-    raw = values.get(p.fields)
-    if raw is not None and str(raw).strip():
-        raw = str(raw)
-        if len(raw) > MAX_FIELDS_JSON:
-            raise ExpectedError(f"{p.fields}: at most {MAX_FIELDS_JSON} characters")
-        try:
-            obj = json.loads(raw)
-        except json.JSONDecodeError:
-            raise ExpectedError(f'{p.fields}: a JSON object, e.g. {{"card_number": "2210457783"}}') from None
-        if not isinstance(obj, dict) or not obj or len(obj) > MAX_FIELDS:
-            raise ExpectedError(f"{p.fields}: a JSON object with 1 to {MAX_FIELDS} fields")
-        bad = [k for k, v in obj.items() if not isinstance(v, (str, int, float)) or isinstance(v, bool)]
-        if bad:
-            raise ExpectedError(f"{p.fields}: values must be text or numbers ({', '.join(map(str, bad))})")
-        out["fields"] = {str(k): str(v) for k, v in obj.items()}
+        out[p.name] = _parse(p, str(v).strip())
     return out
 
 
-def _options(expected: str) -> list[str]:
-    """'ae.fazaa, ae.esaad' -> either of the two is accepted."""
-    return [x.strip() for x in expected.split(",") if x.strip()]
+def _relative_date(v: str, today: date) -> date:
+    m = re.match(r"^today(?:([+-])(\d{1,4}))?$", v)
+    if m:
+        n = int(m.group(2) or 0)
+        return today + timedelta(days=n if m.group(1) != "-" else -n)
+    return date.fromisoformat(v)
 
 
-def _family_matches(expected: str, card: dict) -> bool:
-    names = {card.get("family"), card.get("family_name")}
-    fam = card.get("family") or ""
-    if "." in fam:
-        names.add(fam.split(".", 1)[1])                      # "fazaa" for "ae.fazaa"
-    have = {_cmp(n) for n in names if n}
-    return any(_cmp(o) in have for o in _options(expected))
+def _field_date(f: dict) -> date | None:
+    for v in (f.get("valid_until"), f.get("value")):
+        if v:
+            try:
+                return date.fromisoformat(str(v))
+            except ValueError:
+                pass
+    return None
 
 
-def _variant_matches(expected: str, card: dict) -> bool:
-    have = {_cmp(n) for n in (card.get("variant"), card.get("variant_name")) if n}
-    return any(_cmp(o) in have for o in _options(expected))
+def _options(v) -> list[str]:
+    if isinstance(v, list):
+        return [str(x) for x in v]
+    return [x.strip() for x in str(v).split(",") if x.strip()]
+
+
+def _have(rule: CustomRule, card: dict, fields: dict):
+    """The card's value(s) for the rule's target; None when not available."""
+    t = rule.target
+    if not card:
+        return None
+    if t == "programme":
+        fam = card.get("family") or ""
+        names = [fam, card.get("family_name") or "", fam.split(".", 1)[1] if "." in fam else ""]
+        return list(dict.fromkeys(n for n in names if n)) or None      # the id first: it is what is shown
+    if t == "variant":
+        v = [n for n in (card.get("variant"), card.get("variant_name")) if n]
+        return v or None
+    if t in ("country", "issuer"):
+        return [card[t]] if card.get(t) else None
+    if t in ("family_confidence", "variant_confidence"):
+        return card.get(t)
+    if t == "fields":
+        return fields
+    f = fields.get(rule.field)
+    if f is None:
+        return None
+    if rule.operator in ("on_or_after", "on_or_before"):
+        return _field_date(f)
+    v = f.get("value")
+    return v if v not in (None, "") else None
+
+
+def _shown(have, rule: CustomRule):
+    if rule.target == "programme":
+        return have[0] if have else None
+    if isinstance(have, list):
+        return have[0] if have else None
+    if isinstance(have, date):
+        return have.isoformat()
+    if rule.target == "fields":
+        return None
+    return have
 
 
 def _check(rule: CustomRule, result: dict, expected: dict, today: date) -> dict:
-    """One rule -> {passed: True | False | None (not applicable), expected, actual, detail}."""
+    """One rule -> {passed: True | False | None (not applicable, not listed), expected, actual, detail}."""
     card = result.get("card") or {}
     fields = result.get("fields") or {}
-    t = rule.type
-    if t == "card_type_match":
-        if "card_type" not in expected:
-            return {"passed": None, "detail": "no expected card type sent"}
-        exp = expected["card_type"]
-        if not card:
-            return {"passed": False, "expected": exp, "actual": None, "detail": "the card type could not be recognised"}
-        return {"passed": _family_matches(exp, card), "expected": exp, "actual": card.get("family"),
-                "detail": card.get("family_name")}
-    if t == "variant_match":
-        if "variant" not in expected:
-            return {"passed": None, "detail": "no expected variant sent"}
-        exp = expected["variant"]
-        if not card or not card.get("variant"):
-            return {"passed": False, "expected": exp, "actual": None, "detail": "the variant could not be recognised"}
-        return {"passed": _variant_matches(exp, card), "expected": exp, "actual": card.get("variant"),
-                "detail": card.get("variant_name")}
-    if t == "fields_match":
-        if "fields" not in expected:
-            return {"passed": None, "detail": "no expected field values sent"}
-        wrong = []
-        for name, exp in expected["fields"].items():
-            got = (fields.get(name) or {}).get("value")
-            if got is None or _cmp(got) != _cmp(exp):
-                wrong.append(name)
-        return {"passed": not wrong, "expected": sorted(expected["fields"]), "actual": None,
-                "detail": f"not matching: {', '.join(wrong)}" if wrong else "all match"}
+    if rule.operator == "is_read":
+        want = None
+    elif rule.compare == "parameter":
+        if rule.parameter not in expected:
+            if rule.if_missing == "skip":
+                return {"passed": None}
+            return {"passed": False, "expected": None, "actual": None, "detail": f"{rule.parameter} was not sent"}
+        want = expected[rule.parameter]
+    else:
+        want = rule.value
 
-    # admin rules: only for the listed programmes, and only once a card was recognised
-    if not card:
-        return {"passed": None, "detail": "no card recognised"}
-    if rule.families and card.get("family") not in rule.families:
-        return {"passed": None, "detail": "not for this programme"}
-    if t == "min_confidence":
-        got = card.get(f"{rule.target}_confidence") or 0.0
-        return {"passed": got >= (rule.min or 0), "expected": f">= {rule.min}", "actual": got}
-    if rule.field not in fields:
-        return {"passed": None, "detail": f"{rule.field} is not a field of this programme"}
-    value = (fields.get(rule.field) or {}).get("value")
-    if t == "field_required":
-        return {"passed": bool(value and str(value).strip()), "expected": "a value", "actual": value}
-    if t == "expiry_min_days":
-        until = (fields.get(rule.field) or {}).get("valid_until")
-        if not until:
-            return {"passed": False, "expected": f">= {rule.days} days", "actual": None, "detail": "no expiry date read"}
+    have = _have(rule, card, fields)
+    if have is None:
+        what = "no card recognised" if not card else (
+            f"{rule.field} was not read" if rule.target == "field" else f"no {rule.target.replace('_', ' ')}")
+        if rule.operator == "is_read" and card:
+            return {"passed": False, "expected": "a value", "actual": None, "detail": what}
+        if rule.if_unavailable == "skip":
+            return {"passed": None}
+        return {"passed": False, "expected": want, "actual": None, "detail": what}
+
+    op = rule.operator
+    if op == "is_read":
+        return {"passed": True, "expected": "a value", "actual": have}
+    if rule.target == "fields":
+        wrong = [n for n, v in want.items() if (fields.get(n) or {}).get("value") is None
+                 or _cmp(fields[n]["value"]) != _cmp(v)]
+        return {"passed": not wrong, "expected": sorted(want), "actual": None,
+                "detail": f"not matching: {', '.join(wrong)}" if wrong else "all match"}
+    if op in ("at_least", "at_most"):
         try:
-            d = date.fromisoformat(until)
+            limit = float(want)
+            got = float(have)
+        except (TypeError, ValueError):
+            return {"passed": False, "expected": want, "actual": have, "detail": "not a number"}
+        ok = got >= limit if op == "at_least" else got <= limit
+        return {"passed": ok, "expected": f"{'≥' if op == 'at_least' else '≤'} {want}", "actual": got}
+    if op in ("on_or_after", "on_or_before"):
+        try:
+            limit = _relative_date(str(want), today)
         except ValueError:
-            return {"passed": False, "expected": f">= {rule.days} days", "actual": until, "detail": "unreadable date"}
-        return {"passed": d >= today + timedelta(days=rule.days or 0), "expected": f">= {rule.days} days",
-                "actual": until, "detail": f"{(d - today).days} days left"}
-    if value is None:
-        return {"passed": False, "expected": rule.value or rule.values or rule.pattern, "actual": None,
-                "detail": f"{rule.field} was not read"}
-    if t == "field_equals":
-        return {"passed": _cmp(value) == _cmp(rule.value), "expected": rule.value, "actual": value}
-    if t == "field_in":
-        return {"passed": _cmp(value) in {_cmp(v) for v in rule.values}, "expected": rule.values, "actual": value}
-    if t == "field_regex":
-        return {"passed": re.fullmatch(rule.pattern or "", str(value)) is not None, "expected": rule.pattern,
-                "actual": value}
-    return {"passed": None, "detail": "unknown rule type"}
+            return {"passed": False, "expected": want, "actual": have.isoformat(), "detail": "not a date"}
+        ok = have >= limit if op == "on_or_after" else have <= limit
+        return {"passed": ok, "expected": f"{'on/after' if op == 'on_or_after' else 'on/before'} {limit.isoformat()}",
+                "actual": have.isoformat(), "detail": f"{(have - today).days} days from today"}
+
+    values = have if isinstance(have, list) else [have]
+    got = {_cmp(x) for x in values}
+    if op == "matches":
+        ok = any(re.fullmatch(str(want), str(x)) is not None for x in values)
+    elif op == "starts_with":
+        ok = any(g.startswith(_cmp(want)) for g in got)
+    elif op == "contains":
+        ok = any(_cmp(want) in g for g in got)
+    elif op == "one_of" or (op == "equals" and rule.target in ("programme", "variant")):
+        ok = bool(got & {_cmp(o) for o in _options(want)})       # "ae.fazaa, ae.esaad": either
+    else:
+        ok = _cmp(values[0]) == _cmp(want)
+    return {"passed": ok, "expected": want, "actual": _shown(have, rule),
+            **({"detail": card.get("family_name")} if rule.target == "programme" else {})}
 
 
 def apply_custom_rules(result: dict, cfg: CustomRulesConfig, expected: dict | None = None,
                        today: date | None = None, version: str | None = None) -> dict:
-    """Check the finished result. Adds result["custom_rules"] when a rule applied or expectations were
+    """Check the finished result. Adds result["custom_rules"] when a rule applied or parameters were
     sent; otherwise the result is returned unchanged. The status may only get stricter."""
     expected = expected or {}
     if not cfg.enabled:
         return result
     today = today or date.today()
+    family = (result.get("card") or {}).get("family")
     checks = []
-    for rule in cfg.rules:
-        if not rule.enabled:
-            continue
+    for rule in cfg.rules_for(family):
         r = _check(rule, result, expected, today)
-        if r["passed"] is None and rule.type not in EXPECTATION_TYPES:
-            continue                                         # admin rule not applicable: not listed
         if r["passed"] is None:
-            continue                                         # expectation not sent: not listed
-        entry = {"rule": rule.id, "name": rule.name or rule.id, "type": rule.type, "passed": r["passed"],
-                 "expected": r.get("expected"), "actual": r.get("actual")}
+            continue                                         # not applicable: not listed
+        entry = {"rule": rule.id, "name": rule.name or rule.id, "scope": rule.scope, "target": rule.target,
+                 "operator": rule.operator, "passed": r["passed"], "expected": r.get("expected"),
+                 "actual": r.get("actual")}
         if r.get("detail"):
             entry["detail"] = r["detail"]
         if not r["passed"]:
@@ -180,13 +239,15 @@ def apply_custom_rules(result: dict, cfg: CustomRulesConfig, expected: dict | No
     for c in failed:
         if SEVERITY[c["outcome"]] > SEVERITY[status]:
             status = c["outcome"]
-    reasons = list(dict.fromkeys([c["reason"] for c in failed] + pipeline["reasons"]))
     out = dict(result)
     out["status"] = status
-    out["reasons"] = reasons
+    out["reasons"] = list(dict.fromkeys([c["reason"] for c in failed] + pipeline["reasons"]))
+    ps = cfg.programmes.get(family) if family else None
     out["custom_rules"] = {
         "status": "fail" if failed else "pass",
         "changed": status != pipeline["status"],
+        "programme": family,                     # whose rules ran (with the shared ones); None = shared only
+        "programme_rules": bool(family) and (ps is None or ps.enabled),
         "pipeline": pipeline,
         "expected": expected,
         "results": checks,

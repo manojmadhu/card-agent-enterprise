@@ -124,11 +124,11 @@ Schema 2.2 is 2.1 plus `ai` (null while AI classification is off; section 9). Sc
 photo's (the front when there is one). `photos[].status`: `used`, `not_used` (a second photo of the same
 side, or a side the card does not have), `retake` (failed the quality gate), `invalid` (not an image).
 
-**Custom rules (optional).** Form fields or query parameters `expected_card_type`, `expected_variant`,
-`expected_fields` (default names, renameable): checked after the pipeline, before the result is stored. A
-mismatch makes the result REJECT (`INVALID_CARD_TYPE`, `INVALID_VARIANT`, `INVALID_FIELD_VALUE`); the
-pipeline's own decision stays in `custom_rules.pipeline`. Admin rules (field patterns, minimum confidence,
-days to expiry, …) apply too. See section 10 and [CUSTOM_RULES.md](CUSTOM_RULES.md).
+**Custom rules (optional).** The request parameters the admin defines (defaults `expected_card_type`,
+`expected_variant`, `expected_fields`), as form fields or query parameters: checked after the pipeline,
+before the result is stored. Rules are shared or belong to one programme; a failed rule makes the result
+REJECT or REVIEW (`INVALID_CARD_TYPE`, `INVALID_VARIANT`, `INVALID_HOLDER_NAME`, …); the pipeline's own
+decision stays in `custom_rules.pipeline`. See section 10 and [CUSTOM_RULES.md](CUSTOM_RULES.md).
 
 ### POST /v1/cards/validate/stream
 Same form fields and `store` as above, plus query `mode=delta|snapshot` (default `delta`). Answers with
@@ -396,15 +396,18 @@ hashes. Over plain HTTP a key can be read on the network: use TLS in production.
 ## 10. Custom rules (admin)
 
 Checked after the pipeline, before the result is stored and returned; they may only make the decision
-stricter. Details, rule types and examples: [CUSTOM_RULES.md](CUSTOM_RULES.md).
+stricter. Rules are shared (`scope: "all"`) or belong to one programme; for a recognised programme the
+shared rules that are on for it run, then its own. Details and examples: [CUSTOM_RULES.md](CUSTOM_RULES.md).
 
 | | |
 |---|---|
-| `GET /v1/rules/custom` | config (`enabled`, `params` = parameter names, `rules`), last change, rule types |
-| `PUT /v1/rules/custom` | replace everything |
-| `PATCH /v1/rules/custom` | change `enabled`, `params` or `rules` |
+| `GET /v1/rules/custom` | config (`enabled`, `parameters`, `rules`, `programmes`), a summary per programme, parameter usage, options |
+| `PUT /v1/rules/custom` · `PATCH /v1/rules/custom` | replace everything / change some of it |
 | `DELETE /v1/rules/custom` | back to the defaults |
+| `POST /v1/rules/custom/parameters` | add a request parameter |
+| `PUT /v1/rules/custom/parameters/{name}` · `DELETE …` | change (rename follows in the rules) / remove (its rules are switched off) |
 | `POST /v1/rules/custom/rules` | add a rule |
 | `PUT /v1/rules/custom/rules/{id}` · `DELETE /v1/rules/custom/rules/{id}` | change / remove a rule |
+| `POST /v1/rules/custom/rules/copy` | copy rules between programmes (`add`: copies off; `replace`) |
+| `PUT /v1/rules/custom/programmes/{id}` | a programme's own rules on/off, shared rules off for it |
 | `POST /v1/rules/custom/test` | check a stored run (`run_id`) or a `result` against the rules, nothing saved |
-

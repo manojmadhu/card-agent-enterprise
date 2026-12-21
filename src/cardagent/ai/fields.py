@@ -1,18 +1,22 @@
-"""AI field extraction: a fallback for fields the OCR extraction could not read well enough.
+"""OCR + AI: on top of the unchanged pipeline, the connected AI model reads from the full-card OCR text
+what the pipeline could not.
 
-After stage 6 (field extraction), every field of a photographed side that was not read, has the wrong
-format, or has a confidence below the threshold is sent - in ONE request - to the connected AI model
-together with the full-card OCR text (every used photo, one line per text row) and the field
-definitions (name, format, required). The model answers with a value and a confidence per field.
+Fields (after stage 6, field extraction). A field of a photographed side that the marked field box
+could not read - neither the OCR lines inside the box (ocr_layout) nor the OCR of the box crop
+(ocr_roi) - is asked from the model, in ONE text-only request with the full-card OCR text of every used
+photo and the field definitions. The pipeline's other readings (next to the label, anywhere on the card)
+still run as before; a usable AI answer replaces them, otherwise they stay. An answer is used only when:
+  * normalised like the OCR value, it matches the field's regex,
+  * its confidence is >= fields_min_confidence,
+  * (fields_require_in_text, default on) it appears in the OCR text, ignoring spaces and punctuation -
+    the model may pick and clean text, never invent it.
 
-An answer is used only when it passes the same checks as an OCR reading:
-  * normalised like the OCR value and matching the field's regex,
-  * confidence >= fields_min_confidence,
-  * (fields_require_in_text, default on) the value appears in the OCR text, ignoring spaces and
-    punctuation - the model may pick and clean text, never invent it.
-A field that was not read or has the wrong format is filled; a valid but low-confidence field is
-replaced only by a different answer with a higher confidence, or confirmed (confidence raised) by the
-same value. Anything else - an error, a timeout, malformed JSON - leaves the fields as the OCR read them.
+Card type (fields_card_type). When classification (the evidence, and AI classification if it is on)
+cannot recognise the card, the model is asked which of the registered programmes the OCR text shows.
+An offered programme id with confidence >= fields_min_confidence is used; the card is then processed
+as that programme and never accepted automatically (reason AI_CARD_TYPE -> REVIEW).
+
+Errors, timeouts or malformed JSON leave everything as the pipeline decided.
 """
 from __future__ import annotations
 
@@ -22,6 +26,8 @@ import re
 from ..pipeline.extract import normalise_value
 
 MAX_TEXT = 4000
+MAX_PROGRAMMES = 60
+BOX_SOURCES = ("ocr_layout", "ocr_roi")          # read through the marked field box
 FORMAT_HINT = {
     "digits": "digits only",
     "alnum": "letters and digits only",
@@ -50,14 +56,14 @@ def ocr_text(photos: list[tuple[str | None, dict]]) -> str:
     return "\n\n".join(parts)[:MAX_TEXT]
 
 
-def fields_to_ask(fam, fields: dict, threshold: float) -> list[str]:
-    """Fields of photographed sides that were not read, have the wrong format, or are below the threshold."""
+def fields_to_ask(fam, fields: dict) -> list[str]:
+    """Fields of photographed sides that the marked field box could not read."""
     out = []
     for spec in fam.fields:
         f = fields.get(spec.name)
         if not f or not f.get("captured", True):
             continue
-        if not f.get("valid_format") or f.get("value") is None or float(f.get("confidence") or 0) < threshold:
+        if not (f.get("valid_format") and f.get("value") is not None and f.get("source") in BOX_SOURCES):
             out.append(spec.name)
     return out
 
@@ -89,8 +95,18 @@ def _answer(d: dict, name: str):
     return item, None
 
 
+def _confidence(conf, default: float) -> float:
+    try:
+        c = float(conf) if conf is not None else default          # no confidence given = the minimum
+    except (TypeError, ValueError):
+        c = 0.0
+    return max(0.0, min(1.0, c))
+
+
 def apply_answer(fam, fields: dict, asked: list[str], answer: dict, cfg, text: str) -> dict:
-    """Check each answer and update `fields` in place. Returns {filled, replaced, confirmed, rejected}."""
+    """Check each answer and update `fields` in place. Returns {filled, replaced, confirmed, rejected}:
+    filled = the field had no valid value; replaced = a value read next to the label / anywhere on the
+    card was replaced; confirmed = the AI read the same value (kept, confidence raised)."""
     by_name = {f.name: f for f in fam.fields}
     haystack = squash(text)
     res = {"filled": [], "replaced": [], "confirmed": [], "rejected": {}}
@@ -100,11 +116,7 @@ def apply_answer(fam, fields: dict, asked: list[str], answer: dict, cfg, text: s
         if value is None or (isinstance(value, str) and not value.strip()):
             res["rejected"][name] = "not found"
             continue
-        try:
-            c = float(conf) if conf is not None else cfg.fields_min_confidence    # no confidence = the minimum
-        except (TypeError, ValueError):
-            c = 0.0
-        c = max(0.0, min(1.0, c))
+        c = _confidence(conf, cfg.fields_min_confidence)
         cand = normalise_value(str(value), spec.normalise, spec.anchor)
         if not cand or not re.fullmatch(spec.regex, cand):
             res["rejected"][name] = "wrong format"
@@ -115,27 +127,20 @@ def apply_answer(fam, fields: dict, asked: list[str], answer: dict, cfg, text: s
         if cfg.fields_require_in_text and squash(cand) not in haystack:
             res["rejected"][name] = "not in the OCR text"
             continue
-        if cur.get("valid_format") and cur.get("value") == cand:
+        had = cur.get("valid_format") and cur.get("value") is not None
+        if had and cur["value"] == cand:
             cur["confidence"] = round(max(float(cur.get("confidence") or 0), c), 3)
             res["confirmed"].append(name)
-        elif cur.get("valid_format") and cur.get("value") is not None:
-            if c <= float(cur.get("confidence") or 0):
-                res["rejected"][name] = "not more confident than the OCR reading"
-                continue
-            cur.update(value=cand, confidence=round(c, 3), source="ai", valid_format=True, box=None)
-            res["replaced"].append(name)
-        else:
-            cur.update(value=cand, confidence=round(c, 3), source="ai", valid_format=True, box=None)
-            res["filled"].append(name)
+            continue
+        cur.update(value=cand, confidence=round(c, 3), source="ai", valid_format=True, box=None)
+        res["replaced" if had else "filled"].append(name)
     return res
 
 
-def ai_read_fields(client, fam, fields: dict, photos: list[tuple[str | None, dict]], threshold: float) -> dict:
-    """Run the fallback for one card; updates `fields` in place and returns the ai_fields info."""
-    cfg = client.cfg
-    asked = fields_to_ask(fam, fields, threshold)
-    info = {"model": cfg.model, "threshold": round(threshold, 3), "called": False, "status": "not_needed",
-            "asked": asked, "filled": [], "replaced": [], "confirmed": [], "rejected": {}, "ms": 0, "error": None}
+def ai_read_fields(client, fam, fields: dict, photos: list[tuple[str | None, dict]], info: dict) -> dict:
+    """Fields the field box could not read: ask the model, update `fields` in place, fill `info`."""
+    asked = fields_to_ask(fam, fields)
+    info.update(asked=asked, status="not_needed")
     if not asked:
         return info
     text = ocr_text(photos)
@@ -146,5 +151,53 @@ def ai_read_fields(client, fam, fields: dict, photos: list[tuple[str | None, dic
     answer, status, ms, err = client.ask_json(build_prompt(fam, [by_name[n] for n in asked], text))
     info.update(called=status != "circuit_open", status=status, ms=ms, error=err)
     if answer is not None:
-        info.update(apply_answer(fam, fields, asked, answer, cfg, text))
+        info.update(apply_answer(fam, fields, asked, answer, client.cfg, text))
+    return info
+
+
+# ------------------------------------------------------------------ card type (classification failed)
+def card_type_prompt(programmes: list[dict], text: str) -> str:
+    return "\n".join([
+        "You identify which membership / discount card programme a card is, from the text read on it by OCR.",
+        "The OCR text is in reading order, one line per text row, and may contain reading errors:",
+        "<<<", text, ">>>",
+        "Choose ONLY from these programmes:", json.dumps(programmes, ensure_ascii=False),
+        'Reply ONLY with JSON: {"card_type": "<programme id or null>", "confidence": <number 0 to 1>}. '
+        "Use null when the text does not clearly show one of these programmes. Never invent ids.",
+    ])
+
+
+def programmes_payload(families: dict, ranked: list[dict]) -> list[dict]:
+    """Every registered programme, the evidence's best candidates first."""
+    order = [c["id"] for c in ranked if c["id"] in families]
+    order += sorted(f for f in families if f not in order)
+    out = []
+    for fid in order[:MAX_PROGRAMMES]:
+        f = families[fid]
+        out.append({"id": f.id, "name": f.name, "issuer": f.issuer, "country": f.country,
+                    "variants": [v.name for v in f.variants],
+                    **({"keywords": list(f.keywords)[:8]} if getattr(f, "keywords", None) else {})})
+    return out
+
+
+def ai_card_type(client, families: dict, ranked: list[dict], photos: list[tuple[str | None, dict]]) -> dict:
+    """Ask the card type from the OCR text. Returns {called, status, family, confidence, ms, error}."""
+    info = {"called": False, "status": "no_text", "family": None, "confidence": 0.0, "ms": 0, "error": None}
+    text = ocr_text(photos)
+    if not text.strip() or not families:
+        return info
+    payload = programmes_payload(families, ranked)
+    answer, status, ms, err = client.ask_json(card_type_prompt(payload, text), max_tokens=120)
+    info.update(called=status != "circuit_open", status=status, ms=ms, error=err)
+    if answer is None:
+        return info
+    fid = answer.get("card_type", answer.get("family"))
+    conf = _confidence(answer.get("confidence"), client.cfg.fields_min_confidence)
+    info["confidence"] = round(conf, 3)
+    if not isinstance(fid, str) or fid not in {p["id"] for p in payload}:
+        info["status"] = "no_match"
+    elif conf < client.cfg.fields_min_confidence:
+        info["status"] = "low_confidence"
+    else:
+        info["family"] = fid
     return info

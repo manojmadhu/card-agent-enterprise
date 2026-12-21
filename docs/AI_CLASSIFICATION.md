@@ -1,4 +1,4 @@
-# AI classification and AI field extraction (optional, switchable)
+# AI classification, OCR + AI and rejection messages (optional, switchable)
 
 An optional extra opinion on **which card** a photo shows, from a self-hosted vision-language model.
 It is **off by default**. While it is off, no AI call is made and every result is exactly what the
@@ -73,49 +73,77 @@ Write-only through the API: responses show only `api_key_set` and the last 4 cha
 logged, and never stored in runs. In Qdrant it is kept in the AI config point (Qdrant is private and needs
 its own API key). Rotate it with `PATCH {"api_key": "<new>"}`; clear it with `"api_key": ""`.
 
-## AI field extraction (optional, switchable)
-A fallback for fields the OCR extraction could not read well enough. Separate switch
-(`fields_enabled`, off by default) on the **same connection** (endpoint, model, key); it works whether AI
-classification is on or off. Console: **AI & API keys → AI field extraction**.
+## OCR + AI (optional, switchable)
+Added on top of the unchanged pipeline, on the **same connection** (endpoint, model, key), with its own
+switch (`fields_enabled`, off by default); it works whether AI classification is on or off. Console:
+**AI & API keys → OCR + AI**. Only text is sent (the OCR text), never a photo, so a text-only model works.
+
+**Card type, when classification fails** (`fields_card_type`, on with the feature). Classification comes
+first: the evidence, and AI classification when it is on. Only when it cannot recognise the card
+(`UNKNOWN_CARD_TYPE` / `AMBIGUOUS_CARD_TYPE`, not `SIDES_MISMATCH`) is the model given the OCR text of every
+photo and the registered programmes (id, name, issuer, country, variants, keywords; the evidence's best
+candidates first) and asked for `{"card_type": "<id>", "confidence": …}`. An offered id with confidence
+≥ `fields_min_confidence` is used: the card goes through the rest of the pipeline as that programme
+(variant, sides, field boxes, card rules) and gets the reason `AI_CARD_TYPE`: an ACCEPT becomes REVIEW, a
+REJECT (e.g. expired) stays REJECT.
+
+**Fields the marked field box could not read.** The pipeline's field extraction runs unchanged. Afterwards,
+every field of a photographed side that the field box did not read (neither the OCR lines inside the box,
+`ocr_layout`, nor the OCR of the box crop, `ocr_roi`) is asked from the model in one request, with the
+full-card OCR text ([front side] / [back side], one line per text row) and those fields' definitions:
 
 ```
-stage 6 field extraction (OCR: layout boxes, crop, label, full text)
-  └─ any field of a photographed side that was not read, has the wrong format, or has a confidence
-     below the threshold?  ── no → nothing is sent
-        yes → ONE text-only request: the full-card OCR text of every used photo ([front side] / [back side],
-              one line per text row) + the definitions of those fields (name, format regex, required)
-            → answer per field {value, confidence}, re-checked:
-                normalised like the OCR value and matching the field's regex
-                confidence >= fields_min_confidence
-                (fields_require_in_text) the value appears in the OCR text, ignoring spaces and punctuation
-            → not read / wrong format: filled · low-confidence reading: replaced only by a different, more
-              confident answer, or confirmed (confidence raised) by the same value
-stage 7 card rules and stage 8 decision run on the result, as before
+{"fields": {"card_number": {"value": "2210 4577 83", "confidence": 0.94},
+            "holder_name": {"value": "MARIAM YOUSEF", "confidence": 0.9}}}
 ```
+
+Each answer is normalised like the OCR value and used only if it matches the field's regex, reaches
+`fields_min_confidence` and (`fields_require_in_text`, default on) appears in the OCR text, ignoring spaces
+and punctuation: the model may pick and clean text, never invent it. A field with no valid value is
+**filled**; a value the pipeline found next to the label or anywhere on the card is **replaced** by a
+different AI answer, or **confirmed** by the same one. A field the box read is never sent, whatever its
+confidence. Card rules and the decision then run on the result.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `fields_enabled` | `false` | switch; needs `endpoint` and `model` |
-| `fields_threshold` | `null` | fields below this confidence are asked; `null` = the decision setting `scoring.field_min_confidence` (0.55), the threshold behind `LOW_CONFIDENCE:<field>` |
-| `fields_min_confidence` | `0.7` | AI answers below this are not used |
-| `fields_require_in_text` | `true` | the value must appear in the OCR text: the model may pick and clean text, never invent it. Off: a value the OCR did not see at all can be used (only the format and confidence checks remain) |
+| `fields_card_type` | `true` | ask the card type when classification fails (`AI_CARD_TYPE` → REVIEW) |
+| `fields_min_confidence` | `0.7` | AI answers (fields and card type) below this are not used |
+| `fields_require_in_text` | `true` | a field value must appear in the OCR text. Off: only the format and confidence checks remain |
 | `fields_review` | `false` | a field filled or replaced by the AI adds `AI_FIELDS` → REVIEW |
 
-No photo is sent, only the OCR text, so a text-only model works. Values the AI provided have
-`fields.*.source = "ai"` (`box` null). Errors, timeouts, malformed JSON and the circuit breaker (shared with
-classification) leave the fields as the OCR read them; the decision is then the same as without the
-feature. Off = no call and identical results.
+Values the AI provided have `fields.*.source = "ai"` (`box` null). Errors, timeouts, malformed JSON and the
+circuit breaker (shared with classification) leave everything as the pipeline decided. Off = no call and
+identical results. (`fields_threshold` was removed; a stored config that still has it stays valid.)
 
-Response block `ai_fields` (additive, schema 2.2; `null` while it is off or no card was recognised):
+Response block `ai_fields` (additive, schema 2.2; `null` while OCR + AI is off):
 ```json
-"ai_fields": {"model": "qwen2.5vl:7b", "threshold": 0.55, "called": true, "status": "ok",
-              "asked": ["holder_name"], "filled": ["holder_name"], "replaced": [], "confirmed": [],
-              "rejected": {}, "ms": 910, "error": null}
+"ai_fields": {"model": "qwen2.5:7b", "called": true, "status": "ok", "asked": ["holder_name"],
+              "filled": ["holder_name"], "replaced": [], "confirmed": [], "rejected": {}, "ms": 910, "error": null,
+              "card_type": null}
 ```
-`status`: `not_needed` (every field read well enough, no call), `no_text`, `ok`, `error`, `circuit_open`.
-`rejected` gives the reason per field: `not found`, `wrong format`, `low confidence 0.42`,
-`not in the OCR text`, `not more confident than the OCR reading`. Metrics:
-`cardagent_ai_field_calls_total{status}`, `cardagent_ai_fields_total{outcome}`.
+`status` (field request): `no_card`, `not_needed` (the boxes read every field, no call), `no_text`, `ok`,
+`error`, `circuit_open`. `rejected` per field: `not found`, `wrong format`, `low confidence 0.42`,
+`not in the OCR text`. `card_type` (only when classification failed): `{called, status (ok, no_match,
+low_confidence, no_text, error, circuit_open), family, confidence, ms, error}`.
 
-The separate image-based VLM field fallback (`vlm.*` in settings.yaml) is unchanged and runs inside
-stage 6, before this step.
+## Rejection message
+Every REJECT result has `message`: one text for the person who sent the card, consolidated from the final
+`reasons` (pipeline reasons, quality issues such as `GLARE` or `LOW_RESOLUTION`, `SIDE_REQUIRED:back`, and
+failed custom rules, which contribute their own message). `message_source` says how it was made:
+
+* `reasons` (always available): built from the reasons, e.g. *"The card could not be accepted: there is
+  glare on the card; the photo resolution is too low. Please take a new photo of the card: sharp, well lit,
+  without glare, filling the frame."*
+* `ai` (`message_enabled: true`, needs the connection): the model writes it from the reason codes and their
+  meanings (no photo, no OCR text, no field values are sent). An error or an unusable answer falls back to
+  `reasons`.
+
+ACCEPT and REVIEW results have `message: null`. The message is made after the custom rules, so it matches
+the final decision; it is stored with the run. Metric: `cardagent_reject_messages_total{source}`.
+
+Metrics: `cardagent_ai_field_calls_total{status}` (card type calls as `card_type_<status>`),
+`cardagent_ai_fields_total{outcome}`.
+
+The image-based VLM field fallback (`vlm.*` in settings.yaml) is a separate, older feature, off in
+settings.yaml (`vlm.enabled: false`); when switched on it runs inside field extraction, before OCR + AI.

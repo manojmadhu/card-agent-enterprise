@@ -1,9 +1,9 @@
-"""AI classification and AI field extraction: switch them on/off and set the connection (endpoint, model, secret key) and how its
+"""AI classification, OCR + AI (fields and card type) and AI messages: switch them on/off and set the connection (endpoint, model, secret key) and how its
 answer is used. Stored in Qdrant; every replica applies a change within qdrant.refresh_seconds.
 
 GET    /v1/ai/config   current config; the secret key is never returned (api_key_set / api_key_hint)
 PATCH  /v1/ai/config   change some keys; "api_key": "" clears the key, leaving it out keeps it
-DELETE /v1/ai/config   back to the defaults (both AI features off, connection and key removed)
+DELETE /v1/ai/config   back to the defaults (every AI feature off, connection and key removed)
 POST   /v1/ai/test     check the endpoint, key and model with a tiny text-only request (no card photo);
                        the body may carry unsaved changes to test before saving them
 """
@@ -27,8 +27,9 @@ EXAMPLE = {"enabled": True, "provider": "openai", "endpoint": "http://vlm:11434/
 
 def _view(a: CardAgent) -> dict:
     cfg = a.ai_store.get()
-    client = a.ai or a.ai_fields
+    client = a.ai or a.ai_fields or a.ai_message
     return {"config": public_view(cfg), "active": a.ai is not None, "fields_active": a.ai_fields is not None,
+            "message_active": a.ai_message is not None,
             "circuit_open": bool(client and client.circuit_open), "updated_at": a.ai_store.updated_at(),
             "allow_public_endpoints": get_settings().ai.allow_public_endpoints,
             "modes": {"tie_break": "asked only when the evidence cannot separate the top candidates",
@@ -59,7 +60,9 @@ def _check(cfg: AiConfig):
     if cfg.enabled and not (cfg.endpoint and cfg.model):
         raise HTTPException(422, "to switch AI classification on, set endpoint and model first")
     if cfg.fields_enabled and not (cfg.endpoint and cfg.model):
-        raise HTTPException(422, "to switch AI field extraction on, set endpoint and model first")
+        raise HTTPException(422, "to switch OCR + AI on, set endpoint and model first")
+    if cfg.message_enabled and not (cfg.endpoint and cfg.model):
+        raise HTTPException(422, "to switch AI messages on, set endpoint and model first")
     try:
         check_endpoint(cfg.endpoint, get_settings().ai.allow_public_endpoints)
     except EndpointNotAllowed as e:

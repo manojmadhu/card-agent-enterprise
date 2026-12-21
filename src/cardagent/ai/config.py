@@ -13,11 +13,15 @@ Off (enabled=false, the default) means no AI call and exactly the same results a
 A card whose decision the AI changed gets the reason AI_ASSISTED (-> REVIEW) while
 `review_ai_decisions` is true (default), until an evaluation shows the AI can be trusted.
 
-AI field extraction (fields_enabled, off by default) is a separate switch on the same connection: when a
-field of the recognised card was not read, has the wrong format, or is below the confidence threshold,
-the model is given the full-card OCR text and the programme's field definitions and asked for those
-fields. Every answer is re-checked (the field's regex, fields_min_confidence and, by default, the value
-must appear in the OCR text), so the model cannot invent a value. See docs/AI_CLASSIFICATION.md.
+OCR + AI (fields_enabled, off by default) is a separate switch on the same connection, added on top of
+the unchanged pipeline:
+  * fields the marked field box could not read (layout box or box crop) are asked from the model with
+    the full-card OCR text and the programme's field definitions; every answer is re-checked (the
+    field's regex, fields_min_confidence and, by default, the value must appear in the OCR text);
+  * fields_card_type: when classification cannot recognise the card, the model is asked which
+    programme the OCR text shows; such a card is never accepted automatically (AI_CARD_TYPE -> REVIEW).
+message_enabled: the model writes the `message` of a REJECT result from its reasons (otherwise the
+message is built from the reasons without AI). See docs/AI_CLASSIFICATION.md.
 
 The secret key is write-only: the API returns only whether it is set and its last 4 characters.
 """
@@ -28,7 +32,7 @@ import socket
 from typing import Literal
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 PRIVATE_SUFFIXES = (".local", ".internal", ".lan", ".corp", ".home.arpa", ".localdomain", ".intranet", ".private")
 
@@ -49,12 +53,23 @@ class AiConfig(BaseModel):
     review_ai_decisions: bool = True                    # AI changed the decision -> reason AI_ASSISTED (REVIEW)
     send_ocr_text: bool = True                          # include the OCR text in the prompt
     timeout_s: float = Field(20, gt=0, le=120)
-    # AI field extraction (fallback when OCR field extraction is below the threshold)
+    # OCR + AI: fields the field box could not read, and the card type when classification fails
     fields_enabled: bool = False                        # independent of `enabled` (classification)
-    fields_threshold: float | None = Field(None, ge=0, le=1)   # None = the decision setting scoring.field_min_confidence
-    fields_min_confidence: float = Field(0.70, ge=0, le=1)     # AI field answers below this are ignored
-    fields_require_in_text: bool = True                 # the value must appear in the OCR text (no invented values)
+    fields_min_confidence: float = Field(0.70, ge=0, le=1)     # AI answers below this are ignored
+    fields_require_in_text: bool = True                 # a field value must appear in the OCR text (no invented values)
     fields_review: bool = False                         # a field read by the AI -> reason AI_FIELDS (REVIEW)
+    fields_card_type: bool = True                       # classification failed -> ask the card type (AI_CARD_TYPE, REVIEW)
+    # the `message` of a REJECT result, written by the model from the reasons
+    message_enabled: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_removed_keys(cls, data):
+        """fields_threshold was removed (fields are asked when the field box could not read them); a
+        stored config that still has it stays valid."""
+        if isinstance(data, dict) and "fields_threshold" in data:
+            data = {k: v for k, v in data.items() if k != "fields_threshold"}
+        return data
 
     @field_validator("endpoint")
     @classmethod
@@ -78,6 +93,11 @@ class AiConfig(BaseModel):
         """AI field extraction switched on and the connection configured."""
         return self.fields_enabled and bool(self.endpoint) and bool(self.model)
 
+    @property
+    def message_ready(self) -> bool:
+        """AI rejection messages switched on and the connection configured."""
+        return self.message_enabled and bool(self.endpoint) and bool(self.model)
+
 
 SECRET_FIELDS = {"api_key"}
 
@@ -89,6 +109,7 @@ def public_view(cfg: AiConfig) -> dict:
     d["api_key_hint"] = ("…" + cfg.api_key[-4:]) if len(cfg.api_key) >= 8 else ("set" if cfg.api_key else None)
     d["ready"] = cfg.ready
     d["fields_ready"] = cfg.fields_ready
+    d["message_ready"] = cfg.message_ready
     return d
 
 

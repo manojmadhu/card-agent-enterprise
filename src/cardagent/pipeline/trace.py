@@ -322,7 +322,7 @@ class StepTrace:
         ai = d.get("ai_fields")
         if ai and ai.get("called"):
             used = len(ai["filled"]) + len(ai["replaced"])
-            summary += f" · AI: {used} of {len(ai['asked'])} read" if ai["status"] == "ok" else f" · AI {ai['status']}"
+            summary += f" · OCR + AI: {used} of {len(ai['asked'])} read" if ai["status"] == "ok" else f" · OCR + AI {ai['status']}"
         return [self._set("fields", "warn" if missing else "pass", summary,
                           {"fields": rows, "vlm": vlm, "aligned_to_reference": d["aligned"], "ai_fields": ai,
                            "align_shift": d.get("align_shift"), **extra}, d["ms"])]

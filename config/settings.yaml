@@ -92,7 +92,7 @@ ai:
   circuit_breaker_cooldown_s: 60
 
 vlm:
-  enabled: true
+  enabled: false
   kind: openai                     # ollama | openai  (openai = any OpenAI-compatible server: vLLM, llama.cpp)
   url: http://vlm:11434            # INTERNAL endpoint only
   model: qwen2.5vl:7b

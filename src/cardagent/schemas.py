@@ -25,7 +25,7 @@ class CardInfo(BaseModel):
 class FieldResult(BaseModel):
     value: str | None
     confidence: float
-    source: Literal["ocr_layout", "ocr_roi", "ocr_label", "ocr_fulltext", "vlm", "ai", "none"]   # ai: AI field extraction
+    source: Literal["ocr_layout", "ocr_roi", "ocr_label", "ocr_fulltext", "vlm", "ai", "none"]   # ai: OCR + AI
     valid_format: bool
     valid_until: str | None = None    # ISO date, expiry fields only
     side: Side = "front"               # card side the field is printed on
@@ -92,19 +92,29 @@ class AiInfo(BaseModel):
     error: str | None = None
 
 
-class AiFieldsInfo(BaseModel):
-    """What AI field extraction did for this request (absent when it is off or no card was recognised)."""
-    model: str
-    threshold: float                 # fields below this confidence (or not read / wrong format) were asked
+class AiCardTypeInfo(BaseModel):
+    """OCR + AI card type: asked only when classification could not recognise the card."""
     called: bool = False
-    status: str = "not_needed"       # not_needed | no_text | ok | error | circuit_open
-    asked: list[str] = []
-    filled: list[str] = []           # not read / wrong format before, value from the AI now
-    replaced: list[str] = []         # low-confidence reading replaced by a more confident AI answer
-    confirmed: list[str] = []        # the AI read the same value: confidence raised
+    status: str = "no_text"          # ok | no_match | low_confidence | no_text | error | circuit_open
+    family: str | None = None        # the programme the AI named (used: the card goes to REVIEW, AI_CARD_TYPE)
+    confidence: float = 0.0
+    ms: int = 0
+    error: str | None = None
+
+
+class AiFieldsInfo(BaseModel):
+    """What OCR + AI did for this request (absent while it is off)."""
+    model: str
+    called: bool = False             # the field request was sent
+    status: str = "no_card"          # no_card | not_needed | no_text | ok | error | circuit_open (field request)
+    asked: list[str] = []            # fields the marked field box could not read
+    filled: list[str] = []           # no valid value before, value from the AI now
+    replaced: list[str] = []         # a value read next to the label / anywhere on the card, replaced by the AI's
+    confirmed: list[str] = []        # the AI read the same value: kept, confidence raised
     rejected: dict[str, str] = {}    # field -> why the answer was not used
     ms: int = 0
     error: str | None = None
+    card_type: AiCardTypeInfo | None = None   # set when classification failed and the card type was asked
 
 
 class CustomRuleCheck(BaseModel):
@@ -155,7 +165,9 @@ class ValidationResult(BaseModel):
     missing_sides: list[Side] = []       # sides the card needs but no usable photo shows
     candidates: dict[str, list[Candidate]] = {}
     ai: AiInfo | None = None             # schema 2.2
-    ai_fields: AiFieldsInfo | None = None   # AI field extraction; additive, schema 2.2
+    ai_fields: AiFieldsInfo | None = None   # OCR + AI; additive, schema 2.2
+    message: str | None = None           # REJECT: one text for the person who sent the card, from the reasons
+    message_source: Literal["ai", "reasons"] | None = None   # written by the AI model, or built from the reasons
     custom_rules: CustomRulesInfo | None = None   # checked after the pipeline; additive, schema 2.2
     model_versions: dict[str, str] = {}
     timings_ms: dict[str, int] = {}

@@ -27,8 +27,10 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
 from ...agent import MAX_PHOTOS, CardAgent, Photo
+from ...ai.messages import reject_message
 from ...custom_rules import CustomRulesConfig, apply_custom_rules, read_expected
 from ...custom_rules.engine import ExpectedError
+from ...observability import telemetry as tm
 from ...observability.telemetry import audit_record
 from ...pipeline.trace import STEPS, StepTrace
 from ...schemas import ValidationResult
@@ -67,9 +69,21 @@ async def read_expectations(request: Request, a: CardAgent) -> dict:
 
 
 def apply_rules(a: CardAgent, result: dict, expected: dict) -> dict:
-    """Custom rules on the finished pipeline result (the pipeline itself is not involved)."""
+    """Custom rules on the finished pipeline result (the pipeline itself is not involved), then the
+    message of a REJECT result, from the final reasons."""
     cfg = a.custom_rules or CustomRulesConfig()
-    return apply_custom_rules(result, cfg, expected, version=a.custom_rules_version)
+    result = apply_custom_rules(result, cfg, expected, version=a.custom_rules_version)
+    return add_message(a, result)
+
+
+def add_message(a: CardAgent, result: dict) -> dict:
+    """REJECT: one message from all the reasons, written by the AI model when message_enabled (and it
+    answers), otherwise built from the reasons. Other decisions: no message."""
+    if result.get("status") != "REJECT":
+        return {**result, "message": None, "message_source": None}
+    msg, source = reject_message(result, a.ai_message)
+    tm.AI_MESSAGES.labels(source).inc()
+    return {**result, "message": msg, "message_source": source}
 
 
 def _cache_key(request_id: str | None, photos: list[Photo], client: str | None = None, expected: dict | None = None):
@@ -124,7 +138,7 @@ async def validate(request: Request, image: UploadFile | None = File(None, descr
     if key and (hit := cache.get(key)) is not None:
         return hit
     result = await run_in_threadpool(lambda: a.process(request_id=request_id, photos=photos))
-    result = apply_rules(a, result, expected)                    # after the pipeline, before it is stored
+    result = await run_in_threadpool(apply_rules, a, result, expected)   # after the pipeline, before it is stored
     result = await run_in_threadpool(_record, a, result, photos, "api", store, client)
     if key:
         cache.put(key, result)
@@ -170,7 +184,7 @@ async def validate_stream(request: Request, image: UploadFile | None = File(None
     async def worker():
         try:
             result = await run_in_threadpool(lambda: a.process(request_id=rid, trace=on_stage, photos=photos))
-            result = apply_rules(a, result, expected)            # after the pipeline, before it is stored
+            result = await run_in_threadpool(apply_rules, a, result, expected)   # after the pipeline, before it is stored
             await queue.put(("result", await run_in_threadpool(_record, a, result, photos, "stream", store, client)))
         except Exception as e:                                    # noqa: BLE001 - reported to the client
             log.exception("stream validation failed")

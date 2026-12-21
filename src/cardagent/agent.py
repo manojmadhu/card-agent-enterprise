@@ -41,7 +41,7 @@ from .vision.features import body_colour_rgb, extract_keypoints
 from .vlm.client import VlmClient
 from .ai.assist import blend, candidates_payload
 from .ai.classifier import AiClassifier
-from .ai.fields import ai_read_fields
+from .ai.fields import ai_card_type, ai_read_fields
 from .ai.config import AiConfig, EndpointNotAllowed, check_endpoint
 from .store.access import Access, AccessStore
 from .store.ai_config import AiConfigStore
@@ -102,7 +102,8 @@ class CardAgent:
         self.access_store = AccessStore(self.store)
         self.ai_cfg: AiConfig | None = None                 # loaded with the runtime settings
         self.ai: AiClassifier | None = None                 # None = AI classification off
-        self.ai_fields: AiClassifier | None = None          # None = AI field extraction off (same connection)
+        self.ai_fields: AiClassifier | None = None          # None = OCR + AI off (same connection)
+        self.ai_message: AiClassifier | None = None         # None = REJECT messages built from the reasons only
         self.access = Access()
         self.runs = RunStore(self.store, settings.runs, PROJECT_ROOT)
         self.evaluations = EvaluationStore(self.store, settings.evaluation.store_dir, PROJECT_ROOT)
@@ -130,16 +131,18 @@ class CardAgent:
         The classifier is rebuilt only when its config changed (keeps the circuit breaker state)."""
         cfg = self.ai_store.get()
         if cfg != self.ai_cfg:
-            self.ai_cfg, self.ai, self.ai_fields = cfg, None, None
-            if cfg.ready or cfg.fields_ready:
+            self.ai_cfg, self.ai, self.ai_fields, self.ai_message = cfg, None, None, None
+            if cfg.ready or cfg.fields_ready or cfg.message_ready:
                 try:
                     check_endpoint(cfg.endpoint, self.base_settings.ai.allow_public_endpoints)
                     client = AiClassifier(cfg, self.base_settings.ai.circuit_breaker_failures,
                                           self.base_settings.ai.circuit_breaker_cooldown_s)   # one circuit breaker
                     self.ai = client if cfg.ready else None
                     self.ai_fields = client if cfg.fields_ready else None
-                    log.info("AI on: %s %s (classification %s, field extraction %s)", cfg.provider, cfg.model,
-                             cfg.mode if cfg.ready else "off", "on" if cfg.fields_ready else "off")
+                    self.ai_message = client if cfg.message_ready else None
+                    log.info("AI on: %s %s (classification %s, OCR + AI %s, messages %s)", cfg.provider, cfg.model,
+                             cfg.mode if cfg.ready else "off", "on" if cfg.fields_ready else "off",
+                             "on" if cfg.message_ready else "off")
                 except EndpointNotAllowed as e:
                     log.error("AI stays off: %s", e)
         self.access = self.access_store.get()
@@ -257,6 +260,27 @@ class CardAgent:
                 itrace["sides_mismatch"] = mismatch
         out["candidates"] = {"family": ident.family_candidates}
         fam = st.families.get(ident.family_id) if ident.family_decided else None
+        ai_fields_info = None
+        if ai_fields is not None:                      # OCR + AI (on top of the pipeline)
+            ai_fields_info = {"model": ai_fields.cfg.model, "called": False, "status": "no_card", "asked": [],
+                              "filled": [], "replaced": [], "confirmed": [], "rejected": {}, "ms": 0,
+                              "error": None, "card_type": None}
+            out["ai_fields"] = ai_fields_info
+            if fam is None and not mismatch and ai_fields.cfg.fields_card_type:
+                # classification could not recognise the card: ask the card type from the OCR text
+                ct = ai_card_type(ai_fields, st.families, fam_cands, [(w.photo.declared, w.full) for w in usable])
+                ai_fields_info["card_type"] = ct
+                tm.AI_FIELD_CALLS.labels(f"card_type_{ct['status']}").inc()
+                if ct["called"]:
+                    out["model_versions"]["ai"] = ai_fields.cfg.model
+                    timings["ai_card_type"] = ct["ms"]
+                if ct["family"]:
+                    fam = st.families[ct["family"]]
+                    ident.family_decided, ident.family_id = True, fam.id
+                    ident.family_score = next((c["score"] for c in fam_cands if c["id"] == fam.id), 0.0)
+                    out["_ai_card_type_review"] = True          # never accepted automatically (_finish)
+                    if itrace is not None:
+                        itrace["ai_card_type"] = ct
         v = None
         if fam is not None:
             tv = time.perf_counter()
@@ -345,13 +369,8 @@ class CardAgent:
                 fields[f.name] = extract.not_captured(f)
         fields = {f.name: fields[f.name] for f in fam.fields}           # definition order
         lap("extract", t)
-        ai_fields_info = None
-        if ai_fields is not None:                      # fallback: fields below the threshold -> the AI model
-            threshold = ai_fields.cfg.fields_threshold
-            threshold = s.scoring.field_min_confidence if threshold is None else threshold
-            ai_fields_info = ai_read_fields(ai_fields, fam, fields, [(w.side, w.full) for w in work if w.side and w.full],
-                                            threshold)
-            out["ai_fields"] = ai_fields_info
+        if ai_fields_info is not None:                 # OCR + AI: fields the field box could not read
+            ai_read_fields(ai_fields, fam, fields, [(w.side, w.full) for w in work if w.side and w.full], ai_fields_info)
             if ai_fields_info["called"]:
                 out["model_versions"]["ai"] = ai_fields.cfg.model
                 timings["ai_fields"] = ai_fields_info["ms"]
@@ -568,6 +587,10 @@ class CardAgent:
                 status = "REVIEW"
         if out.pop("_ai_fields_review", False):                # fields_review: AI-read fields are checked by a person
             reasons = [*reasons, "AI_FIELDS"]
+            if status == "ACCEPT":
+                status = "REVIEW"
+        if out.pop("_ai_card_type_review", False):             # the card type came from OCR + AI: a person checks
+            reasons = [*reasons, "AI_CARD_TYPE"]
             if status == "ACCEPT":
                 status = "REVIEW"
         out["status"], out["reasons"] = status, reasons

@@ -3,7 +3,7 @@
 Two images: **cardagent-api** (FastAPI, port 8080) and **card-agent-console** (React, port 8081).
 Qdrant is not part of this deployment: the API connects to your existing Qdrant (v1.18.x).
 
-Branches: API `feature/docker-images` (`feature/ai-field-layout` plus these deployment files), console `feature/ai-field-layout-console`. Deploy them together.
+Branches: API `feature/docker-images` (`feature/ai-field-layout` plus these deployment files), console `feature/docker-images`. Deploy them together.
 All commands are one line, so they work in PowerShell and in bash.
 
 **The browser calls the API directly.** Two addresses must therefore be right:
@@ -27,23 +27,8 @@ The first build needs internet: it downloads and converts the DINOv2 model unles
 
 ## 2. Build the console image
 ```bash
-git clone -b feature/ai-field-layout-console https://github.com/manojmadhu/card-agent-web.git
+git clone -b feature/docker-images https://github.com/manojmadhu/card-agent-web.git
 cd card-agent-web
-```
-Create a file named `.dockerignore` in this folder. The repo has none, and without it a local Windows
-`node_modules` is copied over the Linux one and can break the build:
-```
-node_modules
-dist
-.git
-.env
-.env.*
-!.env.example
-samples
-e2e/screenshots*
-docs/screenshots
-```
-```bash
 docker build -f deploy/Dockerfile -t card-agent-console:1.0.0 --build-arg VITE_API_BASE=http://10.0.0.5:8080 .
 cd ..
 ```

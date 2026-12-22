@@ -34,6 +34,8 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .request import MessageRequest, OcrAiRequest
+
 PRIVATE_SUFFIXES = (".local", ".internal", ".lan", ".corp", ".home.arpa", ".localdomain", ".intranet", ".private")
 
 
@@ -61,6 +63,9 @@ class AiConfig(BaseModel):
     fields_card_type: bool = True                       # classification failed -> ask the card type (AI_CARD_TYPE, REVIEW)
     # the `message` of a REJECT result, written by the model from the reasons
     message_enabled: bool = False
+    # how the OCR + AI and message requests are made (model, sampling, tokens, instructions, languages)
+    ocr_ai_request: OcrAiRequest = Field(default_factory=OcrAiRequest)
+    message_request: MessageRequest = Field(default_factory=MessageRequest)
 
     @model_validator(mode="before")
     @classmethod

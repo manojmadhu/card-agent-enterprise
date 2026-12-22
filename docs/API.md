@@ -100,6 +100,8 @@ Response (`src/cardagent/schemas.py`; `python -m cardagent.schemas` prints the J
   "ai": null,
   "ai_fields": null,
   "message": null,
+  "message_lang": null,
+  "messages": null,
   "message_source": null,
   "model_versions": {"pipeline": "1.0.0", "registry": "…", "embedder": "…", "ocr": "…"},
   "timings_ms": {"quality": 5, "normalise": 18, "ocr_full": 397, "features": 15, "identify": 208, "extract": 558},
@@ -114,7 +116,9 @@ Response (`src/cardagent/schemas.py`; `python -m cardagent.schemas` prints the J
 show different cards), `AI_ASSISTED` (REVIEW: the AI classifier changed which card or variant was
 decided; section 9), `AI_FIELDS` (REVIEW, only with `fields_review`: a field was read by OCR + AI) and
 `AI_CARD_TYPE` (REVIEW: classification failed and OCR + AI named the card type; section 9). Every REJECT
-result has `message` (one text from all the reasons; `message_source`: `ai` or `reasons`).
+result has `message` (one text from all the reasons), `message_lang`, `messages` (every language
+available) and `message_source` (`ai` or `reasons`); send `message_lang` (e.g. `ar` or `ar,en`) to choose
+the languages for one request.
 
 **Where a value came from.** `fields.*.source` is `ocr_layout` (the OCR line(s) inside the field box),
 `ocr_roi` (a second OCR pass on the crop of the box), `ocr_label` (the text next to or under the field's
@@ -126,7 +130,7 @@ detected on the matched reference image) or `card` (the `roi` of the card defini
 [Field layout](FIELD_LAYOUT.md). `box` and `layout` are additive; they need no new schema version.
 
 Schema 2.2 is 2.1 plus `ai` (null while AI classification is off; section 9) and, additive, `ai_fields`
-(null while OCR + AI is off), `message` and `message_source` (REJECT only). Schema 2.1 is 2.0 plus
+(null while OCR + AI is off), `message`, `message_lang`, `messages` and `message_source` (REJECT only). Schema 2.1 is 2.0 plus
 `photos`, `missing_sides` and `fields.*.side`. Both are additive. `quality` is the main
 photo's (the front when there is one). `photos[].status`: `used`, `not_used` (a second photo of the same
 side, or a side the card does not have), `retake` (failed the quality gate), `invalid` (not an image).
@@ -352,9 +356,13 @@ every replica within `qdrant.refresh_seconds` (5 s), without a restart.
 ### AI classification (admin)
 | Endpoint | Notes |
 |---|---|
-| `GET /v1/ai/config` | `config` (the key is never returned: `api_key_set`, `api_key_hint` = last 4 characters), `active` (this replica has a working classifier), `fields_active` (OCR + AI is working), `message_active` (AI rejection messages are working), `circuit_open`, `updated_at`, `allow_public_endpoints` |
+| `GET /v1/ai/config` | `config` (the key is never returned: `api_key_set`, `api_key_hint` = last 4 characters), `active` (this replica has a working classifier), `fields_active` (OCR + AI is working), `message_active` (AI rejection messages are working), `circuit_open`, `updated_at`, `allow_public_endpoints`, `recommended` (both request blocks), `recommended_instructions`, `fixed_prompt` (the parts the server always adds), `languages` |
 | `PATCH /v1/ai/config` | change some keys. Leaving `api_key` out keeps it; `"api_key": ""` clears it; `null` on another key restores its default. `enabled`, `fields_enabled` and `message_enabled` need `endpoint` and `model`. The endpoint must be private (`422` otherwise) unless `ai.allow_public_endpoints: true` in settings.yaml |
 | `DELETE /v1/ai/config` | defaults: every AI feature off, connection and key removed |
+| `POST /v1/ai/config/recommended` | `{"section": "ocr_ai_request" \| "message_request"}`: that section back to the recommended values |
+| `POST /v1/ai/try/fields` | `{family, ocr_text, fields?, settings?}` → the request sent, the raw answer, per field what would be used and why not |
+| `POST /v1/ai/try/card-type` | `{ocr_text, settings?}` → the card type the model named, whether it would be used |
+| `POST /v1/ai/try/message` | `{reasons, languages?, settings?}` → the messages (AI and built from the reasons) |
 | `POST /v1/ai/test` | a tiny text-only request (no card photo) to check endpoint, key and model → `{ok, detail, latency_ms, url, model}`. The body may hold unsaved changes to test before saving |
 
 | Key | Default | Meaning |
@@ -378,6 +386,8 @@ every replica within `qdrant.refresh_seconds` (5 s), without a restart.
 | `fields_require_in_text` | `true` | an AI field value must appear in the OCR text |
 | `fields_review` | `false` | a field read by the AI adds `AI_FIELDS` → REVIEW |
 | `message_enabled` | `false` | the model writes the `message` of a REJECT result from its reasons (otherwise built from the reasons) |
+| `ocr_ai_request` | recommended | OCR + AI request settings: `model`, `temperature`, `top_p`, `top_k`, `seed`, `max_tokens_fields`, `max_tokens_card_type`, `json_mode`, `timeout_s`, `instructions_fields`, `instructions_card_type` |
+| `message_request` | recommended | message request settings: the same, `max_tokens`, `instructions`, and `languages`, `tone`, `max_chars`, `next_step` |
 
 ```bash
 curl -X PATCH -H "$H" -H "Content-Type: application/json" http://127.0.0.1:8080/v1/ai/config \

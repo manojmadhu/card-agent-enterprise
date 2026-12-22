@@ -155,7 +155,7 @@ def test_fills_a_field_the_box_could_not_read(loaded, fake_ai):
     assert out["fields"]["holder_name"] == {**out["fields"]["holder_name"], "value": "MARIAM YOUSEF", "source": "ai",
                                             "valid_format": True, "confidence": 0.9}
     assert out["status"] == "ACCEPT" and out["reasons"] == [] and out["message"] is None
-    prompt = FAKE["requests"][-1]["body"]["messages"][0]["content"]
+    prompt = FAKE["requests"][-1]["body"]["messages"][-1]["content"]
     assert isinstance(prompt, str) and "1876" in prompt                          # the OCR text, no photo
     assert '"holder_name"' in prompt and '"card_number"' not in prompt
     c.delete("/v1/ai/config", headers=ADMIN)
@@ -216,7 +216,7 @@ def test_card_type_from_ocr_when_classification_fails(loaded, fake_ai):
         assert out["card"]["family"] == "ae.alpha" and out["card"]["variant"] == "blue"
         assert out["status"] == "REVIEW" and out["reasons"] == ["AI_CARD_TYPE"]   # never accepted automatically
         assert out["fields"]["card_number"]["value"] == "1876543210"              # processed as that programme
-        prompt = FAKE["requests"][0]["body"]["messages"][0]["content"]
+        prompt = FAKE["requests"][0]["body"]["messages"][-1]["content"]
         assert '"ae.alpha"' in prompt and '"sa.beta"' in prompt and "1876" in prompt
 
         for reply in ({"card_type": "xx.invented", "confidence": 0.99}, {"card_type": "ae.alpha", "confidence": 0.4}):
@@ -244,7 +244,7 @@ def test_card_type_sends_the_text_of_both_photos(loaded, fake_ai):
         front = cards.side_photo("ae.gamma", "gold", "front", "4123456789", expiry="05/30", seed=41)
         back = cards.side_photo("ae.gamma", "gold", "back", "4123456789", expiry="05/30", seed=42)
         out = validate_sides(c, front=front, back=back).json()
-        prompt = FAKE["requests"][0]["body"]["messages"][0]["content"]
+        prompt = FAKE["requests"][0]["body"]["messages"][-1]["content"]
         assert "[front side]" in prompt and "[back side]" in prompt and "MARIAM YOUSEF" in prompt
         assert out["card"]["family"] == "ae.gamma" and out["status"] == "REVIEW" and "AI_CARD_TYPE" in out["reasons"]
     finally:
@@ -267,7 +267,7 @@ def test_reject_message(loaded, fake_ai):
     FAKE.update(status=200, requests=[], reply={"message": "Your photo is blurry. Please take a sharper photo of the card."})
     out = validate(c, blurry).json()
     assert out["message_source"] == "ai" and out["message"] == "Your photo is blurry. Please take a sharper photo of the card."
-    prompt = FAKE["requests"][-1]["body"]["messages"][0]["content"]
+    prompt = FAKE["requests"][-1]["body"]["messages"][-1]["content"]
     assert "IMAGE_BLURRY" in prompt and "the photo is blurry" in prompt
     run = c.get(f"/v1/runs/{out['run_id']}", headers=ADMIN).json()
     assert run["result"]["message"] == out["message"]

@@ -24,6 +24,7 @@ import json
 import re
 
 from ..pipeline.extract import normalise_value
+from .request import card_type_options, fields_options
 
 MAX_TEXT = 4000
 MAX_PROGRAMMES = 60
@@ -69,6 +70,8 @@ def fields_to_ask(fam, fields: dict) -> list[str]:
 
 
 def build_prompt(fam, specs: list, text: str) -> str:
+    """The fixed part of the fields request (the user message): the card, the OCR text, the field
+    definitions and the answer format. The instructions are the system prompt (ocr_ai_request)."""
     rows = []
     for f in specs:
         rows.append({"name": f.name, "format_regex": f.regex, "required": f.required,
@@ -76,16 +79,23 @@ def build_prompt(fam, specs: list, text: str) -> str:
                      **({"printed_label": f.anchor} if f.anchor else {}),
                      **({"script": "arabic"} if f.script == "arabic" else {})})
     return "\n".join([
-        f"You read fields from the OCR text of a \"{fam.name}\" card"
-        + (f" ({fam.issuer}, {fam.country})" if getattr(fam, "issuer", None) else "") + ".",
+        f"Card: \"{fam.name}\"" + (f" ({fam.issuer}, {fam.country})" if getattr(fam, "issuer", None) else ""),
         "The OCR text is in reading order, one line per text row, and may contain reading errors:",
         "<<<", text, ">>>",
         "Fields to find:", json.dumps(rows, ensure_ascii=False),
         'Reply ONLY with JSON: {"fields": {"<name>": {"value": "<the value as printed, or null>", '
         '"confidence": <number 0 to 1>}}} with one entry per field above.',
-        "Take every value from the text above. Use null when the text does not contain the field. "
-        "Never invent, guess or complete a value.",
     ])
+
+
+FIXED_FIELDS = "\n".join([
+    'Card: "<programme name>" (<issuer>, <country>)',
+    "The OCR text is in reading order, one line per text row, and may contain reading errors:",
+    "<<<", "<OCR text of every photo: [front side] … [back side] …>", ">>>",
+    "Fields to find:", '[{"name", "format_regex", "required", "format", "printed_label"}, …]',
+    'Reply ONLY with JSON: {"fields": {"<name>": {"value": "<the value as printed, or null>", '
+    '"confidence": <number 0 to 1>}}} with one entry per field above.',
+])
 
 
 def _answer(d: dict, name: str):
@@ -137,18 +147,21 @@ def apply_answer(fam, fields: dict, asked: list[str], answer: dict, cfg, text: s
     return res
 
 
-def ai_read_fields(client, fam, fields: dict, photos: list[tuple[str | None, dict]], info: dict) -> dict:
-    """Fields the field box could not read: ask the model, update `fields` in place, fill `info`."""
-    asked = fields_to_ask(fam, fields)
+def ai_read_fields(client, fam, fields: dict, photos: list[tuple[str | None, dict]], info: dict,
+                   asked: list[str] | None = None, trace: dict | None = None, text: str | None = None) -> dict:
+    """Fields the field box could not read (or `asked`): ask the model, update `fields` in place, fill `info`."""
+    asked = fields_to_ask(fam, fields) if asked is None else asked
     info.update(asked=asked, status="not_needed")
     if not asked:
         return info
-    text = ocr_text(photos)
+    text = ocr_text(photos) if text is None else text[:MAX_TEXT]
     if not text.strip():
         info["status"] = "no_text"
         return info
     by_name = {f.name: f for f in fam.fields}
-    answer, status, ms, err = client.ask_json(build_prompt(fam, [by_name[n] for n in asked], text))
+    opts = fields_options(client.cfg.ocr_ai_request)
+    answer, status, ms, err = client.ask_json(build_prompt(fam, [by_name[n] for n in asked], text), opts.max_tokens,
+                                              opts, trace)
     info.update(called=status != "circuit_open", status=status, ms=ms, error=err)
     if answer is not None:
         info.update(apply_answer(fam, fields, asked, answer, client.cfg, text))
@@ -157,14 +170,22 @@ def ai_read_fields(client, fam, fields: dict, photos: list[tuple[str | None, dic
 
 # ------------------------------------------------------------------ card type (classification failed)
 def card_type_prompt(programmes: list[dict], text: str) -> str:
+    """The fixed part of the card type request; the instructions are the system prompt."""
     return "\n".join([
-        "You identify which membership / discount card programme a card is, from the text read on it by OCR.",
         "The OCR text is in reading order, one line per text row, and may contain reading errors:",
         "<<<", text, ">>>",
         "Choose ONLY from these programmes:", json.dumps(programmes, ensure_ascii=False),
-        'Reply ONLY with JSON: {"card_type": "<programme id or null>", "confidence": <number 0 to 1>}. '
-        "Use null when the text does not clearly show one of these programmes. Never invent ids.",
+        'Reply ONLY with JSON: {"card_type": "<programme id or null>", "confidence": <number 0 to 1>}.',
     ])
+
+
+FIXED_CARD_TYPE = "\n".join([
+    "The OCR text is in reading order, one line per text row, and may contain reading errors:",
+    "<<<", "<OCR text of every photo>", ">>>",
+    "Choose ONLY from these programmes:", '[{"id", "name", "issuer", "country", "variants", "keywords"}, …]',
+    'Reply ONLY with JSON: {"card_type": "<programme id or null>", "confidence": <number 0 to 1>}.',
+    "(An id that is not in the list is never used.)",
+])
 
 
 def programmes_payload(families: dict, ranked: list[dict]) -> list[dict]:
@@ -180,14 +201,16 @@ def programmes_payload(families: dict, ranked: list[dict]) -> list[dict]:
     return out
 
 
-def ai_card_type(client, families: dict, ranked: list[dict], photos: list[tuple[str | None, dict]]) -> dict:
+def ai_card_type(client, families: dict, ranked: list[dict], photos: list[tuple[str | None, dict]],
+                 trace: dict | None = None, text: str | None = None) -> dict:
     """Ask the card type from the OCR text. Returns {called, status, family, confidence, ms, error}."""
     info = {"called": False, "status": "no_text", "family": None, "confidence": 0.0, "ms": 0, "error": None}
-    text = ocr_text(photos)
+    text = ocr_text(photos) if text is None else text[:MAX_TEXT]
     if not text.strip() or not families:
         return info
     payload = programmes_payload(families, ranked)
-    answer, status, ms, err = client.ask_json(card_type_prompt(payload, text), max_tokens=120)
+    opts = card_type_options(client.cfg.ocr_ai_request)
+    answer, status, ms, err = client.ask_json(card_type_prompt(payload, text), opts.max_tokens, opts, trace)
     info.update(called=status != "circuit_open", status=status, ms=ms, error=err)
     if answer is None:
         return info

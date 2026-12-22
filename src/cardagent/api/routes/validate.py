@@ -11,7 +11,8 @@ The admin defines them (/v1/rules/custom/parameters); the defaults:
   expected_variant     variant id or name                                       -> INVALID_VARIANT if not
   expected_fields      JSON object of field values, e.g. {"card_number": "2210457783"}
 Custom rules (shared, then the recognised programme's own) are checked after the pipeline, before the
-result is stored and returned.
+result is stored and returned. A REJECT then gets `message` / `messages` from its reasons; message_lang
+(e.g. ar or ar,en) picks the languages for one request.
 """
 from __future__ import annotations
 
@@ -27,7 +28,9 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
 from ...agent import MAX_PHOTOS, CardAgent, Photo
-from ...ai.messages import reject_message
+from ...ai.config import AiConfig
+from ...ai.messages import build_messages
+from ...ai.request import check_languages
 from ...custom_rules import CustomRulesConfig, apply_custom_rules, read_expected
 from ...custom_rules.engine import ExpectedError
 from ...observability import telemetry as tm
@@ -68,30 +71,48 @@ async def read_expectations(request: Request, a: CardAgent) -> dict:
         raise HTTPException(422, str(e)) from None
 
 
-def apply_rules(a: CardAgent, result: dict, expected: dict) -> dict:
+def apply_rules(a: CardAgent, result: dict, expected: dict, langs: list[str] | None = None) -> dict:
     """Custom rules on the finished pipeline result (the pipeline itself is not involved), then the
     message of a REJECT result, from the final reasons."""
     cfg = a.custom_rules or CustomRulesConfig()
     result = apply_custom_rules(result, cfg, expected, version=a.custom_rules_version)
-    return add_message(a, result)
+    return add_message(a, result, langs)
 
 
-def add_message(a: CardAgent, result: dict) -> dict:
-    """REJECT: one message from all the reasons, written by the AI model when message_enabled (and it
-    answers), otherwise built from the reasons. Other decisions: no message."""
+def add_message(a: CardAgent, result: dict, langs: list[str] | None = None) -> dict:
+    """REJECT: one message from all the reasons, in each language (message_request.languages, or the
+    caller's message_lang), written by the AI model when message_enabled (and it answers), otherwise
+    built from the reasons. Other decisions: no message."""
     if result.get("status") != "REJECT":
-        return {**result, "message": None, "message_source": None}
-    msg, source = reject_message(result, a.ai_message)
-    tm.AI_MESSAGES.labels(source).inc()
-    return {**result, "message": msg, "message_source": source}
+        return {**result, "message": None, "message_lang": None, "messages": None, "message_source": None}
+    req = (a.ai_cfg or AiConfig()).message_request
+    out = build_messages(result, a.ai_message, req, langs)
+    tm.AI_MESSAGES.labels(out["message_source"]).inc()
+    return {**result, **{k: out[k] for k in ("message", "message_lang", "messages", "message_source")}}
 
 
-def _cache_key(request_id: str | None, photos: list[Photo], client: str | None = None, expected: dict | None = None):
+async def read_message_lang(request: Request) -> list[str] | None:
+    """message_lang (form field or query parameter): languages for this request's message, e.g. "ar"
+    or "ar,en"; the first fills `message`. None = the configured languages."""
+    form = await request.form()
+    raw = form.get("message_lang") if "message_lang" in form else request.query_params.get("message_lang")
+    if raw is None or not str(raw).strip():
+        return None
+    try:
+        return check_languages([x for x in str(raw).split(",") if x.strip()])
+    except ValueError as e:
+        raise HTTPException(422, f"message_lang: {e}") from None
+
+
+def _cache_key(request_id: str | None, photos: list[Photo], client: str | None = None, expected: dict | None = None,
+               langs: list[str] | None = None):
     if not request_id:
         return None
     h = hashlib.sha256(f"client:{client}:".encode() if client else b"")   # one client never gets another's answer
     if expected:                                                 # other expectations = another answer
         h.update(json.dumps(expected, sort_keys=True).encode())
+    if langs:                                                    # other message languages = another answer
+        h.update(("lang:" + ",".join(langs)).encode())
     for ph in photos:
         h.update(f"{ph.upload}:{ph.declared}:".encode())
         h.update(hashlib.sha256(ph.data).digest())
@@ -127,18 +148,21 @@ async def validate(request: Request, image: UploadFile | None = File(None, descr
                    expected_variant: str | None = Form(None, description="custom rules: expected variant (id or name)"),
                    expected_fields: str | None = Form(None, description='custom rules: JSON object, e.g. '
                                                                        '{"card_number": "2210457783"}'),
+                   message_lang: str | None = Form(None, description="message languages for this request, e.g. ar or "
+                                                                     "ar,en (the first fills `message`); default: configured"),
                    store: bool = Query(True, description="record in the run history (runs.enabled must be on)"),
                    a: CardAgent = Depends(agent), client: str | None = Depends(require_client)):
     """Validate one card from one photo, or from a photo of each side (at most 2 photos).
     Needs X-API-Key once API keys are required (PATCH /v1/access)."""
     photos = await read_photos(image, front, back, images)
     expected = await read_expectations(request, a)
+    langs = await read_message_lang(request)
     cache = STATE["cache"]
-    key = _cache_key(request_id, photos, client, expected)
+    key = _cache_key(request_id, photos, client, expected, langs)
     if key and (hit := cache.get(key)) is not None:
         return hit
     result = await run_in_threadpool(lambda: a.process(request_id=request_id, photos=photos))
-    result = await run_in_threadpool(apply_rules, a, result, expected)   # after the pipeline, before it is stored
+    result = await run_in_threadpool(apply_rules, a, result, expected, langs)   # after the pipeline, before it is stored
     result = await run_in_threadpool(_record, a, result, photos, "api", store, client)
     if key:
         cache.put(key, result)
@@ -160,6 +184,7 @@ async def validate_stream(request: Request, image: UploadFile | None = File(None
                           expected_variant: str | None = Form(None, description="custom rules: expected variant (id or name)"),
                           expected_fields: str | None = Form(None, description='custom rules: JSON object, e.g. '
                                                                                             '{"card_number": "2210457783"}'),
+                          message_lang: str | None = Form(None, description="message languages for this request"),
                           mode: Literal["delta", "snapshot"] = "delta", store: bool = True,
                           a: CardAgent = Depends(agent), client: str | None = Depends(require_client)):
     """Server-Sent Events: the run step by step (StepState objects, see GET /v1/pipeline/steps).
@@ -172,6 +197,7 @@ async def validate_stream(request: Request, image: UploadFile | None = File(None
     Failures after the stream has started arrive as an `error` event. Never served from the cache."""
     photos = await read_photos(image, front, back, images)
     expected = await read_expectations(request, a)
+    langs = await read_message_lang(request)
     rid = request_id or f"req_{uuid.uuid4().hex[:8]}"
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
@@ -184,7 +210,7 @@ async def validate_stream(request: Request, image: UploadFile | None = File(None
     async def worker():
         try:
             result = await run_in_threadpool(lambda: a.process(request_id=rid, trace=on_stage, photos=photos))
-            result = await run_in_threadpool(apply_rules, a, result, expected)   # after the pipeline, before it is stored
+            result = await run_in_threadpool(apply_rules, a, result, expected, langs)   # after the pipeline, before it is stored
             await queue.put(("result", await run_in_threadpool(_record, a, result, photos, "stream", store, client)))
         except Exception as e:                                    # noqa: BLE001 - reported to the client
             log.exception("stream validation failed")

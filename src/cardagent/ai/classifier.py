@@ -21,6 +21,7 @@ from dataclasses import dataclass
 import cv2
 
 from .config import AiConfig
+from .request import RequestOptions
 
 log = logging.getLogger(__name__)
 MAX_SIDE = 1024
@@ -149,38 +150,76 @@ class AiClassifier:
         return {"ok": ok, "detail": detail, "latency_ms": int((time.perf_counter() - t) * 1000),
                 "url": chat_url(self.cfg), "model": self.cfg.model}
 
-    # ------------------------------------------------------------------ transport
-    # ------------------------------------------------------------------ field extraction (text only)
-    def ask_json(self, prompt: str, max_tokens: int = 600) -> tuple[dict | None, str, int, str | None]:
-        """A text-only request answered with JSON: (answer, status ok|error|circuit_open, ms, error)."""
+    # ------------------------------------------------------------------ text-only JSON requests (OCR + AI, messages)
+    def ask_json(self, prompt: str, max_tokens: int = 600, opts: RequestOptions | None = None,
+                 trace: dict | None = None) -> tuple[dict | None, str, int, str | None]:
+        """A text-only request answered with JSON: (answer, status ok|error|circuit_open, ms, error).
+        opts: the section's request settings (model, sampling, tokens, JSON mode, timeout, system prompt).
+        trace: filled with the request body (never the key) and the raw answer, for the Try it endpoints."""
         if self.circuit_open:
             return None, "circuit_open", 0, None
         t = time.perf_counter()
+        raw = None
         try:
-            d = parse_json(self._call(prompt, [], max_tokens))
+            raw = self._call(prompt, [], max_tokens, opts, trace)
+            d = parse_json(raw)
             self._record(True)
             return d, "ok", int((time.perf_counter() - t) * 1000), None
         except Exception as e:                                   # noqa: BLE001 - any failure = no AI answer
             self._record(False)
-            log.warning("AI field extraction failed: %s", e)
+            log.warning("AI request failed: %s", e)
             return None, "error", int((time.perf_counter() - t) * 1000), str(e)[:300]
+        finally:
+            if trace is not None:
+                trace["raw"] = raw
 
-    def _call(self, prompt: str, images_b64: list[str], max_tokens: int = 200) -> str:
+    # ------------------------------------------------------------------ transport
+    def build_body(self, prompt: str, images_b64: list[str], max_tokens: int = 200,
+                   opts: RequestOptions | None = None) -> dict:
+        """The request body. Without opts: the classification request, exactly as before (temperature 0,
+        no system prompt). With opts: the section's settings; the instructions are the system prompt."""
         c = self.cfg
+        model = (opts.model if opts and opts.model else None) or c.model
         if c.provider == "ollama":
-            body = {"model": c.model, "prompt": prompt, "stream": False, "format": "json",
-                    "options": {"temperature": 0}, **({"images": images_b64} if images_b64 else {})}
-        else:
-            content = [{"type": "text", "text": prompt}] + [
-                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b}"}} for b in images_b64]
-            body = {"model": c.model, "temperature": 0, "max_tokens": max_tokens,
-                    "messages": [{"role": "user", "content": content if images_b64 else prompt}]}
+            body = {"model": model, "prompt": prompt, "stream": False, **({"images": images_b64} if images_b64 else {})}
+            if opts is None:
+                body.update(format="json", options={"temperature": 0})
+            else:
+                o = {"temperature": opts.temperature, "top_p": opts.top_p, "num_predict": opts.max_tokens}
+                if opts.top_k is not None:
+                    o["top_k"] = opts.top_k
+                if opts.seed is not None:
+                    o["seed"] = opts.seed
+                body.update(options=o, system=opts.system, **({"format": "json"} if opts.json_mode else {}))
+            return body
+        content = [{"type": "text", "text": prompt}] + [
+            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b}"}} for b in images_b64]
+        user = {"role": "user", "content": content if images_b64 else prompt}
+        if opts is None:
+            return {"model": model, "temperature": 0, "max_tokens": max_tokens, "messages": [user]}
+        body = {"model": model, "temperature": opts.temperature, "top_p": opts.top_p, "max_tokens": opts.max_tokens,
+                "messages": [{"role": "system", "content": opts.system}, user]}
+        if opts.top_k is not None:
+            body["top_k"] = opts.top_k
+        if opts.seed is not None:
+            body["seed"] = opts.seed
+        if opts.json_mode:
+            body["response_format"] = {"type": "json_object"}
+        return body
+
+    def _call(self, prompt: str, images_b64: list[str], max_tokens: int = 200, opts: RequestOptions | None = None,
+              trace: dict | None = None) -> str:
+        c = self.cfg
+        body = self.build_body(prompt, images_b64, max_tokens, opts)
+        if trace is not None:
+            trace["request"] = {"url": chat_url(c), "body": body}            # the key is in a header, never here
         headers = {"Content-Type": "application/json"}
         if c.api_key:
             headers["Authorization"] = f"Bearer {c.api_key}"
         req = urllib.request.Request(chat_url(c), json.dumps(body).encode(), headers)
+        timeout = opts.timeout_s if opts else c.timeout_s
         try:
-            with urllib.request.urlopen(req, timeout=c.timeout_s) as r:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
                 data = json.loads(r.read())
         except urllib.error.HTTPError as e:
             body_txt = e.read()[:200].decode(errors="replace")

@@ -167,7 +167,9 @@ class ValidationResult(BaseModel):
     ai: AiInfo | None = None             # schema 2.2
     ai_fields: AiFieldsInfo | None = None   # OCR + AI; additive, schema 2.2
     message: str | None = None           # REJECT: one text for the person who sent the card, from the reasons
-    message_source: Literal["ai", "reasons"] | None = None   # written by the AI model, or built from the reasons
+    message_lang: str | None = None      # the language of `message` (the main or the caller's first one)
+    messages: dict[str, str] | None = None   # REJECT: the message in every language available {code: text}
+    message_source: Literal["ai", "reasons"] | None = None   # how `message` was made: the AI model, or the reasons
     custom_rules: CustomRulesInfo | None = None   # checked after the pipeline; additive, schema 2.2
     model_versions: dict[str, str] = {}
     timings_ms: dict[str, int] = {}

@@ -130,17 +130,62 @@ low_confidence, no_text, error, circuit_open), family, confidence, ms, error}`.
 ## Rejection message
 Every REJECT result has `message`: one text for the person who sent the card, consolidated from the final
 `reasons` (pipeline reasons, quality issues such as `GLARE` or `LOW_RESOLUTION`, `SIDE_REQUIRED:back`, and
-failed custom rules, which contribute their own message). `message_source` says how it was made:
+failed custom rules, which contribute their own message), in one or more languages.
 
-* `reasons` (always available): built from the reasons, e.g. *"The card could not be accepted: there is
-  glare on the card; the photo resolution is too low. Please take a new photo of the card: sharp, well lit,
-  without glare, filling the frame."*
-* `ai` (`message_enabled: true`, needs the connection): the model writes it from the reason codes and their
-  meanings (no photo, no OCR text, no field values are sent). An error or an unusable answer falls back to
-  `reasons`.
+* **Languages**: `message_request.languages` (1 to 5; the first is the main language), or the caller's
+  `message_lang` for one request (`ar`, or `ar,en`: the first fills `message`). Supported: en, ar, ur, hi,
+  ml, ta, bn, tl, ne, fa, fr, ru, zh (`GET /v1/ai/config` → `languages`: name, right to left, built in).
+* **Built from the reasons** (`message_source: "reasons"`, always available): built-in texts in **English
+  and Arabic**, e.g. *"The card could not be accepted: there is glare on the card; the photo resolution is
+  too low. Please take a new photo of the card: sharp, well lit, without glare, filling the frame."* /
+  *"تعذّر قبول البطاقة: يوجد انعكاس ضوئي على البطاقة؛ …"*. Other languages need the AI.
+* **Written by the AI** (`message_enabled: true`, needs the connection): one request writes every language,
+  from the reason codes and their meanings (no photo, no OCR text, no field values are sent). A language
+  whose answer is missing, empty or longer than `max_chars` falls back to the built-in text, or is left out
+  when there is none.
 
-ACCEPT and REVIEW results have `message: null`. The message is made after the custom rules, so it matches
-the final decision; it is stored with the run. Metric: `cardagent_reject_messages_total{source}`.
+Result: `message` (the main language, or the first one available), `message_lang`, `messages`
+(`{"en": "…", "ar": "…"}`), `message_source` (how `message` was made). ACCEPT and REVIEW: all `null`. Made
+after the custom rules, so it matches the final decision; stored with the run. The request cache key
+includes `message_lang`. Metric: `cardagent_reject_messages_total{source}`.
+
+## Request settings (OCR + AI and rejection message)
+Each section has its own request settings in `/v1/ai/config`: `ocr_ai_request` (fields and card type) and
+`message_request`. AI classification keeps its own request (temperature 0, as before). A stored config
+without them uses the recommended values, so results do not change until someone edits them.
+
+| Setting | OCR + AI (recommended) | Message (recommended) | Allowed |
+|---|---|---|---|
+| `model` | `null` = the connection's | `null` | a model served at the same endpoint (same key) |
+| `temperature` | 0 | 0.3 | 0 – 2 |
+| `top_p` | 1 | 0.9 | 0 – 1 |
+| `top_k` | `null` (not sent) | 40 | 1 – 200; some OpenAI-compatible servers refuse it |
+| `seed` | `null` | `null` | any integer, where the server supports it |
+| max tokens | `max_tokens_fields` 600, `max_tokens_card_type` 120 | `max_tokens` 400 | 16 – 4096 |
+| `json_mode` | true | true | asks the server for JSON only (`response_format` / Ollama `format`) |
+| `timeout_s` | 20 | 10 | 1 – 120 |
+| instructions | `instructions_fields`, `instructions_card_type` | `instructions` | up to 4000 characters; `null` = the recommended text |
+| message only | | `languages` ["en"], `tone` formal, `max_chars` 300, `next_step` true | 1 – 5 languages · formal \| friendly · 80 – 1000 |
+
+How a request is built: the **instructions are the system prompt** (editable); the **user message holds the
+data and the required answer format** (fixed, `GET /v1/ai/config` → `fixed_prompt`). So whatever the
+instructions say, the server still parses the same JSON and runs the same checks (format, minimum
+confidence, value in the OCR text, a registered programme id, `max_chars`).
+
+| | OpenAI-compatible | Ollama native |
+|---|---|---|
+| temperature, top_p | `temperature`, `top_p` | `options.temperature`, `options.top_p` |
+| top_k, seed (only when set) | `top_k`, `seed` | `options.top_k`, `options.seed` |
+| max tokens | `max_tokens` | `options.num_predict` |
+| JSON mode | `response_format: {"type": "json_object"}` | `format: "json"` |
+| instructions | the `system` message | `system` |
+
+`PATCH /v1/ai/config {"message_request": {"languages": ["ar", "en"]}}` changes only the keys sent; `null`
+for a block = the recommended values; `POST /v1/ai/config/recommended {"section": "ocr_ai_request"}` does
+the same. **Try it** (nothing stored, no run): `POST /v1/ai/try/fields {family, ocr_text, fields?, settings?}`,
+`POST /v1/ai/try/card-type {ocr_text, settings?}`, `POST /v1/ai/try/message {reasons, languages?, settings?}`
+return the request sent (never the key), the raw answer and what would be used; `settings` = unsaved values
+of that section.
 
 Metrics: `cardagent_ai_field_calls_total{status}` (card type calls as `card_type_<status>`),
 `cardagent_ai_fields_total{outcome}`.

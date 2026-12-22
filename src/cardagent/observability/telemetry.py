@@ -21,6 +21,8 @@ AI_CHANGED = Counter("cardagent_ai_changed_total", "Decisions the AI classifier 
 AI_FIELD_CALLS = Counter("cardagent_ai_field_calls_total", "AI field extraction calls", ["status"])
 AI_FIELDS = Counter("cardagent_ai_fields_total", "Fields the AI was asked for, by outcome", ["outcome"])
 AI_MESSAGES = Counter("cardagent_reject_messages_total", "REJECT messages, by source (ai or reasons)", ["source"])
+RESULT_MESSAGES = Counter("cardagent_result_messages_total", "Result messages (every result with a reason), by status and "
+                          "source (ai or reasons)", ["status", "source"])
 REGISTRY_INFO = Gauge("cardagent_registry_reference_images", "Reference images loaded")
 RELOADS = Counter("cardagent_registry_reloads_total", "Registry reloads", ["result"])
 

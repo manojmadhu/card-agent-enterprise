@@ -23,9 +23,10 @@ CARD_TYPE_INSTRUCTIONS = (
     "Choose only from the programmes given. Use null when the text does not clearly show one of them. "
     "Never invent ids.")
 MESSAGE_INSTRUCTIONS = (
-    "Write the message shown to the person who sent a membership or discount card photo that was rejected. "
-    "Say why it was not accepted and what to do next, politely and in plain words. Do not mention codes, "
-    "scores or the automatic check.")
+    "Write the message shown to the person who sent a membership or discount card photo, about the result "
+    "of the check. Follow the decision: for a rejected card say why it was not accepted; for a card sent to "
+    "a manual check say that it will be checked and why. Say what to do next when asked, politely and in "
+    "plain words. Do not mention codes, scores or the automatic check.")
 
 # code -> name, native name, right to left, built in without AI (a message text for every reason)
 LANGUAGES: dict[str, dict] = {

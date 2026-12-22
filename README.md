@@ -10,7 +10,7 @@ fields, validates them, and returns a strict JSON decision: `ACCEPT` / `REVIEW` 
 - Windows step by step: [docs/SETUP_WINDOWS.md](docs/SETUP_WINDOWS.md)
 - Cards with data on both sides (design + client/web-console specification): [docs/TWO_SIDED_CARDS.md](docs/TWO_SIDED_CARDS.md)
 - OCR engines (PaddleOCR default, Tesseract), benchmark, Arabic model: [docs/OCR.md](docs/OCR.md)
-- Optional AI classification, OCR + AI (fields and card type) and rejection messages (switchable, self-hosted model) and API keys for clients: [docs/AI_CLASSIFICATION.md](docs/AI_CLASSIFICATION.md), [docs/API.md](docs/API.md) §9
+- Optional AI classification, OCR + AI (fields and card type) and result messages (switchable, self-hosted model) and API keys for clients: [docs/AI_CLASSIFICATION.md](docs/AI_CLASSIFICATION.md), [docs/API.md](docs/API.md) §9
 - Field extraction from OCR line positions, field boxes per reference image (marked or detected): [docs/FIELD_LAYOUT.md](docs/FIELD_LAYOUT.md)
 - Custom rules after the pipeline (shared and per-programme rules, admin-defined request parameters): [docs/CUSTOM_RULES.md](docs/CUSTOM_RULES.md)
 

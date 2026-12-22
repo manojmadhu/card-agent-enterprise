@@ -1,5 +1,7 @@
-"""The `message` of a REJECT result: one short text for the person who sent the card, consolidated from
-the final reasons (pipeline reasons and failed custom rules), in one or more languages.
+"""The `message` of a result: one short text for the person who sent the card, consolidated from the
+final reasons (pipeline reasons and failed custom rules), in one or more languages. Every result with at
+least one reason gets one (REJECT, REVIEW, and an ACCEPT that carries a reason), worded for its status:
+a REJECT says why the card was not accepted, a REVIEW that it will be checked and why.
 
 Languages: message_request.languages (the first is the main one), or the caller's `message_lang` for
 one request. Built from the reasons ("reasons") for the built-in languages, English and Arabic. With
@@ -16,7 +18,8 @@ from __future__ import annotations
 from .request import LANGUAGES, MessageRequest, message_options
 
 MIN_LEN = 10
-INTERNAL = {"AI_ASSISTED", "AI_FIELDS", "AI_CARD_TYPE"}          # decision notes, not something to fix
+INTERNAL = {"AI_ASSISTED", "AI_FIELDS", "AI_CARD_TYPE"}          # decision notes: "details to be confirmed"
+STATUSES = ("REJECT", "REVIEW", "ACCEPT")
 PHOTO = ("LOW_RESOLUTION", "IMAGE_BLURRY", "BAD_EXPOSURE", "GLARE")
 
 # reason code (before the first ":") -> what it means for the person who sent the card
@@ -62,6 +65,10 @@ FIELD_AR = {"card_number": "رقم البطاقة", "holder_name": "اسم حا�
 FRAME = {
     "en": {"head": "The card could not be accepted: {body}.", "sep": "; ",
            "none": "The card could not be accepted.", "none_next": " Please try again with a clear photo of the card.",
+           "head_review": "The card needs a manual check: {body}.", "none_review": "The card needs a manual check.",
+           "review_next": " Our team will check it and you will be informed of the result.",
+           "head_accept": "The card was accepted, with a note: {body}.", "none_accept": "The card was accepted.",
+           "internal": "some card details need to be confirmed",
            "retake": " Please take a new photo of the card: sharp, well lit, without glare, filling the frame.",
            "side": " Please send the missing photo.",
            "side_need": {"front": "a photo of the front side of the card is needed",
@@ -71,6 +78,10 @@ FRAME = {
            "invalid": "the {f} is not valid", "rule": "a card check failed", "mismatch": "the {f} does not match"},
     "ar": {"head": "تعذّر قبول البطاقة: {body}.", "sep": "؛ ",
            "none": "تعذّر قبول البطاقة.", "none_next": " يرجى المحاولة مرة أخرى بصورة واضحة للبطاقة.",
+           "head_review": "تحتاج البطاقة إلى مراجعة يدوية: {body}.", "none_review": "تحتاج البطاقة إلى مراجعة يدوية.",
+           "review_next": " سيقوم فريقنا بمراجعتها وسيتم إبلاغكم بالنتيجة.",
+           "head_accept": "تم قبول البطاقة مع ملاحظة: {body}.", "none_accept": "تم قبول البطاقة.",
+           "internal": "تحتاج بعض بيانات البطاقة إلى تأكيد",
            "retake": " يرجى التقاط صورة جديدة للبطاقة: واضحة، جيدة الإضاءة، دون انعكاس، وتملأ الإطار.",
            "side": " يرجى إرسال الصورة الناقصة.",
            "side_need": {"front": "مطلوب صورة للوجه الأمامي للبطاقة",
@@ -88,9 +99,10 @@ def _label(field: str, lang: str = "en") -> str:
     return field.replace("_", " ").strip()
 
 
-def explain(reasons: list[str], custom_rules: dict | None = None, lang: str = "en") -> list[str]:
-    """The meaning of each reason in a built-in language, in order, without duplicates and without
-    internal notes. A failed custom rule contributes its own message (as the admin wrote it)."""
+def explain(reasons: list[str], custom_rules: dict | None = None, lang: str = "en", status: str = "REJECT") -> list[str]:
+    """The meaning of each reason in a built-in language, in order, without duplicates. A failed custom
+    rule contributes its own message (as the admin wrote it). The AI decision notes (AI_*) read as
+    "some card details need to be confirmed", except in a REJECT, where the other reasons say why."""
     fr, text = FRAME[lang], TEXT[lang]
     rule_msgs = {}
     for r in (custom_rules or {}).get("results") or []:
@@ -99,9 +111,11 @@ def explain(reasons: list[str], custom_rules: dict | None = None, lang: str = "e
     out: list[str] = []
     for code in reasons:
         head, _, rest = code.partition(":")
-        if head in INTERNAL or head == "RETAKE_REQUIRED":
+        if head == "RETAKE_REQUIRED" or (head in INTERNAL and status == "REJECT"):
             continue
-        if code in rule_msgs:
+        if head in INTERNAL:
+            t = fr["internal"]
+        elif code in rule_msgs:
             m = rule_msgs[code]
             t = (m[:1].lower() + m[1:]) if lang == "en" else m
         elif head == "SIDE_REQUIRED":
@@ -124,10 +138,17 @@ def explain(reasons: list[str], custom_rules: dict | None = None, lang: str = "e
     return out
 
 
-def from_reasons(reasons: list[str], custom_rules: dict | None = None, lang: str = "en", next_step: bool = True) -> str:
-    """The message built from the reasons, without AI, in a built-in language."""
+def from_reasons(reasons: list[str], custom_rules: dict | None = None, lang: str = "en", next_step: bool = True,
+                 status: str = "REJECT") -> str:
+    """The message built from the reasons, without AI, in a built-in language, worded for the status."""
     fr = FRAME[lang]
-    parts = explain(reasons, custom_rules, lang)
+    parts = explain(reasons, custom_rules, lang, status)
+    if status in ("REVIEW", "ACCEPT"):
+        key = "review" if status == "REVIEW" else "accept"
+        msg = fr[f"head_{key}"].format(body=fr["sep"].join(parts)) if parts else fr[f"none_{key}"]
+        if next_step and status == "REVIEW":
+            msg += fr["review_next"]
+        return msg[:1].upper() + msg[1:] if lang == "en" else msg
     if not parts:
         return fr["none"] + (fr["none_next"] if next_step else "")
     msg = fr["head"].format(body=fr["sep"].join(parts))
@@ -139,12 +160,19 @@ def from_reasons(reasons: list[str], custom_rules: dict | None = None, lang: str
     return msg[:1].upper() + msg[1:] if lang == "en" else msg
 
 
-def prompt(reasons: list[str], meanings: list[str], langs: list[str], req: MessageRequest) -> str:
+DECISION = {"REJECT": "REJECT (the card was not accepted)",
+            "REVIEW": "REVIEW (the card was not accepted automatically; a person will check it)",
+            "ACCEPT": "ACCEPT (the card was accepted, with a note)"}
+
+
+def prompt(reasons: list[str], meanings: list[str], langs: list[str], req: MessageRequest,
+           status: str = "REJECT") -> str:
     """The fixed part of the message request (the user message); the instructions are the system prompt."""
     names = ", ".join(f"{c} ({LANGUAGES[c]['name']}{', written right to left' if LANGUAGES[c]['rtl'] else ''})"
                       for c in langs)
     shape = ", ".join(f'"{c}": "<the message in {LANGUAGES[c]["name"]}>"' for c in langs)
     return "\n".join([
+        "Decision: " + DECISION.get(status, DECISION["REJECT"]),
         "Reason codes: " + ", ".join(reasons),
         "What they mean: " + "; ".join(meanings),
         "Languages: " + names,
@@ -156,6 +184,7 @@ def prompt(reasons: list[str], meanings: list[str], langs: list[str], req: Messa
 
 
 FIXED_MESSAGE = "\n".join([
+    "Decision: <REJECT (the card was not accepted) | REVIEW (… a person will check it) | ACCEPT (… with a note)>",
     "Reason codes: <the result's reasons>",
     "What they mean: <their meanings, in English>",
     "Languages: <the configured languages, or the caller's message_lang>",
@@ -175,19 +204,22 @@ def _usable(text, req: MessageRequest) -> str | None:
 
 def build_messages(result: dict, client=None, req: MessageRequest | None = None, langs: list[str] | None = None,
                    trace: dict | None = None) -> dict:
-    """{message, message_lang, messages, message_source, ai: {status, used, rejected}} for a REJECT result."""
+    """{message, message_lang, messages, message_source, ai: {status, used, rejected}} for a result with
+    reasons, worded for result["status"] (REJECT when missing)."""
     req = req or MessageRequest()
     langs = langs or req.languages
     reasons = list(result.get("reasons") or [])
+    status = result.get("status") if result.get("status") in STATUSES else "REJECT"
     cr = result.get("custom_rules")
     messages: dict[str, str] = {}
     source: dict[str, str] = {}
     ai = {"called": False, "status": "off", "used": [], "rejected": {}}
     if client is not None:
-        meanings = explain(reasons, cr, "en") or ["the card could not be accepted"]
+        meanings = explain(reasons, cr, "en", status) or [{"REVIEW": "the card needs a manual check",
+                                                            "ACCEPT": "the card was accepted"}.get(status, "the card could not be accepted")]
         opts = message_options(req)
-        answer, status, ms, err = client.ask_json(prompt(reasons, meanings, langs, req), opts.max_tokens, opts, trace)
-        ai.update(called=status != "circuit_open", status=status, ms=ms, error=err)
+        answer, ai_status, ms, err = client.ask_json(prompt(reasons, meanings, langs, req, status), opts.max_tokens, opts, trace)
+        ai.update(called=ai_status != "circuit_open", status=ai_status, ms=ms, error=err)
         if answer is not None:
             got = answer.get("messages") if isinstance(answer.get("messages"), dict) else {}
             if not got and isinstance(answer.get("message"), str):       # one message: the main language
@@ -201,11 +233,11 @@ def build_messages(result: dict, client=None, req: MessageRequest | None = None,
                     ai["rejected"][c] = "missing" if c not in got else "empty or too long"
     for c in langs:                                                      # built-in texts fill the gaps
         if c not in messages and c in BUILTIN:
-            messages[c], source[c] = from_reasons(reasons, cr, c, req.next_step), "reasons"
+            messages[c], source[c] = from_reasons(reasons, cr, c, req.next_step, status), "reasons"
     main = next((c for c in langs if c in messages), None)
     if main is None:                                                     # no configured language available
         main = "en"
-        messages["en"], source["en"] = from_reasons(reasons, cr, "en", req.next_step), "reasons"
+        messages["en"], source["en"] = from_reasons(reasons, cr, "en", req.next_step, status), "reasons"
     return {"message": messages[main], "message_lang": main, "messages": messages,
             "message_source": source[main], "ai": ai}
 

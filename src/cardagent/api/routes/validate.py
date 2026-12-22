@@ -11,7 +11,7 @@ The admin defines them (/v1/rules/custom/parameters); the defaults:
   expected_variant     variant id or name                                       -> INVALID_VARIANT if not
   expected_fields      JSON object of field values, e.g. {"card_number": "2210457783"}
 Custom rules (shared, then the recognised programme's own) are checked after the pipeline, before the
-result is stored and returned. A REJECT then gets `message` / `messages` from its reasons; message_lang
+result is stored and returned. A result with reasons then gets `message` / `messages`; message_lang
 (e.g. ar or ar,en) picks the languages for one request. straighten=true|false overrides the setting
 normalise.straighten for one request (false: photos used as taken, e.g. already cropped to the card).
 """
@@ -74,21 +74,24 @@ async def read_expectations(request: Request, a: CardAgent) -> dict:
 
 def apply_rules(a: CardAgent, result: dict, expected: dict, langs: list[str] | None = None) -> dict:
     """Custom rules on the finished pipeline result (the pipeline itself is not involved), then the
-    message of a REJECT result, from the final reasons."""
+    message, from the final reasons (every result with a reason)."""
     cfg = a.custom_rules or CustomRulesConfig()
     result = apply_custom_rules(result, cfg, expected, version=a.custom_rules_version)
     return add_message(a, result, langs)
 
 
 def add_message(a: CardAgent, result: dict, langs: list[str] | None = None) -> dict:
-    """REJECT: one message from all the reasons, in each language (message_request.languages, or the
-    caller's message_lang), written by the AI model when message_enabled (and it answers), otherwise
-    built from the reasons. Other decisions: no message."""
-    if result.get("status") != "REJECT":
+    """Any result with at least one reason (REJECT, REVIEW, ...): one message from all the reasons, worded
+    for its status, in each language (message_request.languages, or the caller's message_lang), written
+    by the AI model when message_enabled (and it answers), otherwise built from the reasons. No reasons:
+    no message."""
+    if not result.get("reasons"):
         return {**result, "message": None, "message_lang": None, "messages": None, "message_source": None}
     req = (a.ai_cfg or AiConfig()).message_request
     out = build_messages(result, a.ai_message, req, langs)
-    tm.AI_MESSAGES.labels(out["message_source"]).inc()
+    tm.RESULT_MESSAGES.labels(result.get("status") or "", out["message_source"]).inc()
+    if result.get("status") == "REJECT":
+        tm.AI_MESSAGES.labels(out["message_source"]).inc()       # kept for existing dashboards
     return {**result, **{k: out[k] for k in ("message", "message_lang", "messages", "message_source")}}
 
 

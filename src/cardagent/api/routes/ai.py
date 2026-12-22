@@ -24,7 +24,7 @@ from ...ai.classifier import AiClassifier
 from ...ai.classifier import parse_json
 from ...ai.config import AiConfig, EndpointNotAllowed, check_endpoint, public_view
 from ...ai.fields import FIXED_CARD_TYPE, FIXED_FIELDS, _answer, ai_card_type, ai_read_fields
-from ...ai.messages import BUILTIN, FIXED_MESSAGE, build_messages, from_reasons
+from ...ai.messages import BUILTIN, FIXED_MESSAGE, STATUSES, build_messages, from_reasons
 from ...ai.request import (MessageRequest, OcrAiRequest, check_languages, languages_view, recommended,
                            recommended_instructions)
 from ...settings import get_settings
@@ -221,12 +221,16 @@ async def try_card_type(body: dict = Body(..., examples=[{"ocr_text": "FAZAA\nME
 @router.post("/try/message")
 async def try_message(body: dict = Body(..., examples=[{"reasons": ["GLARE", "SIDE_REQUIRED:back"], "languages": ["en", "ar"]}]),
                       a: CardAgent = Depends(agent)):
-    """Write the rejection message for some reasons, with the saved or unsaved (settings) message request
-    settings; also returns the messages built from the reasons. Nothing is stored."""
+    """Write the result message for some reasons and a status (REJECT default, REVIEW, ACCEPT), with the
+    saved or unsaved (settings) message request settings; also returns the messages built from the
+    reasons. Nothing is stored."""
     client = _try_client(a, body, "message_request")
     reasons = body.get("reasons")
     if not isinstance(reasons, list) or not reasons or not all(isinstance(r, str) and r.strip() for r in reasons):
         raise HTTPException(422, "reasons: a list of reason codes, e.g. [\"GLARE\"]")
+    status = body.get("status") or "REJECT"
+    if status not in STATUSES:
+        raise HTTPException(422, f"status: one of {', '.join(STATUSES)}")
     req = client.cfg.message_request
     langs = req.languages
     if body.get("languages"):
@@ -235,9 +239,10 @@ async def try_message(body: dict = Body(..., examples=[{"reasons": ["GLARE", "SI
         except ValueError as e:
             raise HTTPException(422, f"languages: {e}") from None
     trace: dict = {}
-    out = await run_in_threadpool(build_messages, {"reasons": reasons}, client, req, langs, trace)
+    out = await run_in_threadpool(build_messages, {"reasons": reasons, "status": status}, client, req, langs, trace)
     audit("try_ai_message", status=out["ai"]["status"])
-    return {**out, "from_reasons": {c: from_reasons(reasons, None, c, req.next_step) for c in langs if c in BUILTIN},
+    return {**out, "status": status,
+            "from_reasons": {c: from_reasons(reasons, None, c, req.next_step, status) for c in langs if c in BUILTIN},
             "request": trace.get("request"), "raw": trace.get("raw")}
 
 

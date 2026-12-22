@@ -1,4 +1,4 @@
-# AI classification, OCR + AI and rejection messages (optional, switchable)
+# AI classification, OCR + AI and result messages (optional, switchable)
 
 An optional extra opinion on **which card** a photo shows, from a self-hosted vision-language model.
 It is **off by default**. While it is off, no AI call is made and every result is exactly what the
@@ -127,10 +127,21 @@ Response block `ai_fields` (additive, schema 2.2; `null` while OCR + AI is off):
 `not in the OCR text`. `card_type` (only when classification failed): `{called, status (ok, no_match,
 low_confidence, no_text, error, circuit_open), family, confidence, ms, error}`.
 
-## Rejection message
-Every REJECT result has `message`: one text for the person who sent the card, consolidated from the final
-`reasons` (pipeline reasons, quality issues such as `GLARE` or `LOW_RESOLUTION`, `SIDE_REQUIRED:back`, and
-failed custom rules, which contribute their own message), in one or more languages.
+## Result message
+Every result with at least one reason has `message` (REJECT, REVIEW, and an ACCEPT that carries a reason):
+one text for the person who sent the card, consolidated from the final `reasons` (pipeline reasons,
+quality issues such as `GLARE` or `LOW_RESOLUTION`, `SIDE_REQUIRED:back`, and failed custom rules, which
+contribute their own message), in one or more languages, worded for the status:
+
+| Status | Built-in wording (English) |
+|---|---|
+| REJECT | *"The card could not be accepted: …"* + what to do (new photo, missing side) |
+| REVIEW | *"The card needs a manual check: …"* + *"Our team will check it and you will be informed of the result."* |
+| ACCEPT (with a reason) | *"The card was accepted, with a note: …"* |
+
+The AI decision notes (`AI_ASSISTED`, `AI_FIELDS`, `AI_CARD_TYPE`) read as *"some card details need to be
+confirmed"* in a REVIEW; in a REJECT they are left out (the other reasons say why). The AI is told the
+decision (`Decision: REVIEW (… a person will check it)`) so it words the message for it.
 
 * **Languages**: `message_request.languages` (1 to 5; the first is the main language), or the caller's
   `message_lang` for one request (`ar`, or `ar,en`: the first fills `message`). Supported: en, ar, ur, hi,
@@ -145,11 +156,12 @@ failed custom rules, which contribute their own message), in one or more languag
   when there is none.
 
 Result: `message` (the main language, or the first one available), `message_lang`, `messages`
-(`{"en": "…", "ar": "…"}`), `message_source` (how `message` was made). ACCEPT and REVIEW: all `null`. Made
-after the custom rules, so it matches the final decision; stored with the run. The request cache key
-includes `message_lang`. Metric: `cardagent_reject_messages_total{source}`.
+(`{"en": "…", "ar": "…"}`), `message_source` (how `message` was made). No reasons (a plain ACCEPT): all
+`null`. Made after the custom rules, so it matches the final decision; stored with the run. The request
+cache key includes `message_lang`. Metrics: `cardagent_result_messages_total{status,source}` (every
+message) and `cardagent_reject_messages_total{source}` (REJECT only, as before).
 
-## Request settings (OCR + AI and rejection message)
+## Request settings (OCR + AI and result message)
 Each section has its own request settings in `/v1/ai/config`: `ocr_ai_request` (fields and card type) and
 `message_request`. AI classification keeps its own request (temperature 0, as before). A stored config
 without them uses the recommended values, so results do not change until someone edits them.

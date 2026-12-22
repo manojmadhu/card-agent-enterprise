@@ -7,6 +7,7 @@ fields, validates them, and returns a strict JSON decision: `ACCEPT` / `REVIEW` 
 - API reference (every endpoint): [docs/API.md](docs/API.md) · OpenAPI at `/docs` on a running server
 - Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - Deployment, GPU sizing (NVIDIA T4), card onboarding, runbook: [docs/OPERATIONS.md](docs/OPERATIONS.md)
+- Docker images for the API and web console, with your own Qdrant: [docs/DEPLOY_DOCKER.md](docs/DEPLOY_DOCKER.md)
 - Windows step by step: [docs/SETUP_WINDOWS.md](docs/SETUP_WINDOWS.md)
 - Cards with data on both sides (design + client/web-console specification): [docs/TWO_SIDED_CARDS.md](docs/TWO_SIDED_CARDS.md)
 - OCR engines (PaddleOCR default, Tesseract), benchmark, Arabic model: [docs/OCR.md](docs/OCR.md)

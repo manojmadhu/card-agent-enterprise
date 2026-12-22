@@ -1,0 +1,37 @@
+# Card Agent: API + web console from ready-made images. Qdrant is NOT included: it runs elsewhere and
+# the API connects to it at QDRANT_URL.
+# Put this file and .env in one folder on the server, then:  docker compose up -d
+name: card-agent
+
+services:
+  api:
+    image: cardagent-api:${API_TAG:-1.0.0}
+    environment:
+      CARDAGENT_QDRANT__URL: ${QDRANT_URL:?set QDRANT_URL in .env}
+      CARDAGENT_QDRANT__API_KEY: ${QDRANT_API_KEY:-}
+      CARDAGENT_API__ADMIN_TOKEN: ${CARDAGENT_ADMIN_TOKEN:?set CARDAGENT_ADMIN_TOKEN in .env}
+      CARDAGENT_API__CORS_ORIGINS: '["${CONSOLE_URL:?set CONSOLE_URL in .env}"]'
+    volumes:
+      - reference_store:/app/data/reference_store     # reference images uploaded in the console
+      - run_store:/app/data/run_store                 # photos of validated cards
+      - evaluations:/app/data/evaluations             # evaluation sets and reports
+      - ./models/paddleocr:/app/models/paddleocr:ro   # Arabic OCR model
+    extra_hosts: ["host.docker.internal:host-gateway"]   # lets QDRANT_URL point at this same machine
+    ports: ["${PUBLISH_ADDR:-127.0.0.1}:${API_PORT:-8080}:8080"]
+    read_only: true
+    tmpfs: [/tmp]
+    restart: unless-stopped
+
+  console:
+    image: card-agent-console:${CONSOLE_TAG:-1.0.0}
+    ports: ["${PUBLISH_ADDR:-127.0.0.1}:${CONSOLE_PORT:-8081}:8080"]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+volumes:
+  reference_store: {}
+  run_store: {}
+  evaluations: {}

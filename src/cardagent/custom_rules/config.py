@@ -43,7 +43,8 @@ OPERATORS: dict[str, tuple[str, ...]] = {
     "family_confidence": ("at_least", "at_most"),
     "variant_confidence": ("at_least", "at_most"),
 }
-RESERVED_PARAMS = frozenset({"image", "front", "back", "images", "request_id", "store", "mode"})
+RESERVED_PARAMS = frozenset({"image", "front", "back", "images", "request_id", "store", "mode",
+                             "message_lang", "straighten"})
 _PARAM = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,39}$")
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,59}$")
 _REASON = re.compile(r"^[A-Z][A-Z0-9_:]{0,59}$")

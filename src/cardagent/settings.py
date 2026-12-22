@@ -116,6 +116,13 @@ class QualityCfg(BaseModel):
     brightness_max: float = 0.92
 
 
+class NormaliseCfg(BaseModel):
+    # Straighten the card: find its outline and correct the perspective (stage 2). False = use the photo
+    # as taken (portrait turned to landscape); only the alignment to a reference then corrects tilt. For
+    # clients that send photos already cropped to the card. A request can override it (straighten=).
+    straighten: bool = True
+
+
 class VlmCfg(BaseModel):
     enabled: bool = False
     kind: Literal["ollama", "openai"] = "ollama"
@@ -185,6 +192,7 @@ class Settings(BaseSettings):
     retrieval: RetrievalCfg = RetrievalCfg()
     scoring: ScoringCfg = ScoringCfg()
     quality: QualityCfg = QualityCfg()
+    normalise: NormaliseCfg = NormaliseCfg()
     vlm: VlmCfg = VlmCfg()
     ai: AiCfg = AiCfg()
     api: ApiCfg = ApiCfg()

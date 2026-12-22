@@ -9,7 +9,7 @@
 
 ## 2. Pipeline
 ```
-image ─► [1] quality gate ─► [2] detect + warp card ─► [3] full-card OCR (0°/180°)
+image ─► [1] quality gate ─► [2] detect + warp card (switch: normalise.straighten / straighten=) ─► [3] full-card OCR (0°/180°)
                                                            │
                     ┌──────────────── query features ──────┴───────────────┐
                     │ global embedding   ORB keypoints   body colour (Lab)  │

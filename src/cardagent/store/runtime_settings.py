@@ -11,15 +11,17 @@ from __future__ import annotations
 
 import uuid
 
-from ..settings import EmbedderCfg, QualityCfg, RetrievalCfg, ScoringCfg, Settings
+from ..settings import EmbedderCfg, NormaliseCfg, QualityCfg, RetrievalCfg, ScoringCfg, Settings
 
 _NS = uuid.UUID("6f1c3f7e-2b7a-4c55-9d0e-6a1f2c9b8e01")
 SETTINGS_ID = str(uuid.uuid5(_NS, "__settings__"))
 
-SECTION_MODELS = {"scoring": ScoringCfg, "quality": QualityCfg, "retrieval": RetrievalCfg, "embedder": EmbedderCfg}
+SECTION_MODELS = {"scoring": ScoringCfg, "quality": QualityCfg, "normalise": NormaliseCfg, "retrieval": RetrievalCfg,
+                  "embedder": EmbedderCfg}
 TUNABLE: dict[str, set[str]] = {
     "scoring": set(ScoringCfg.model_fields),
     "quality": set(QualityCfg.model_fields),
+    "normalise": {"straighten"},
     "retrieval": set(RetrievalCfg.model_fields) - {"orb_features"},   # stored keypoints depend on it
     "embedder": {"similarity_floor"},
 }

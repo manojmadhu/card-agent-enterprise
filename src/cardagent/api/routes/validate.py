@@ -12,7 +12,8 @@ The admin defines them (/v1/rules/custom/parameters); the defaults:
   expected_fields      JSON object of field values, e.g. {"card_number": "2210457783"}
 Custom rules (shared, then the recognised programme's own) are checked after the pipeline, before the
 result is stored and returned. A REJECT then gets `message` / `messages` from its reasons; message_lang
-(e.g. ar or ar,en) picks the languages for one request.
+(e.g. ar or ar,en) picks the languages for one request. straighten=true|false overrides the setting
+normalise.straighten for one request (false: photos used as taken, e.g. already cropped to the card).
 """
 from __future__ import annotations
 
@@ -104,8 +105,23 @@ async def read_message_lang(request: Request) -> list[str] | None:
         raise HTTPException(422, f"message_lang: {e}") from None
 
 
+async def read_straighten(request: Request) -> bool | None:
+    """straighten (form field or query parameter): true / false for this request, overriding the setting
+    normalise.straighten. None = the setting."""
+    form = await request.form()
+    raw = form.get("straighten") if "straighten" in form else request.query_params.get("straighten")
+    if raw is None or not str(raw).strip():
+        return None
+    v = str(raw).strip().lower()
+    if v in ("true", "1", "yes", "on"):
+        return True
+    if v in ("false", "0", "no", "off"):
+        return False
+    raise HTTPException(422, "straighten: use true or false")
+
+
 def _cache_key(request_id: str | None, photos: list[Photo], client: str | None = None, expected: dict | None = None,
-               langs: list[str] | None = None):
+               langs: list[str] | None = None, straighten: bool | None = None):
     if not request_id:
         return None
     h = hashlib.sha256(f"client:{client}:".encode() if client else b"")   # one client never gets another's answer
@@ -113,6 +129,8 @@ def _cache_key(request_id: str | None, photos: list[Photo], client: str | None =
         h.update(json.dumps(expected, sort_keys=True).encode())
     if langs:                                                    # other message languages = another answer
         h.update(("lang:" + ",".join(langs)).encode())
+    if straighten is not None:                                   # the request's straightening choice too
+        h.update(f"straighten:{straighten}".encode())
     for ph in photos:
         h.update(f"{ph.upload}:{ph.declared}:".encode())
         h.update(hashlib.sha256(ph.data).digest())
@@ -150,6 +168,8 @@ async def validate(request: Request, image: UploadFile | None = File(None, descr
                                                                        '{"card_number": "2210457783"}'),
                    message_lang: str | None = Form(None, description="message languages for this request, e.g. ar or "
                                                                      "ar,en (the first fills `message`); default: configured"),
+                   straighten: bool | None = Form(None, description="straighten the card for this request (true/false; "
+                                                                   "also as query parameter); default: normalise.straighten"),
                    store: bool = Query(True, description="record in the run history (runs.enabled must be on)"),
                    a: CardAgent = Depends(agent), client: str | None = Depends(require_client)):
     """Validate one card from one photo, or from a photo of each side (at most 2 photos).
@@ -157,11 +177,12 @@ async def validate(request: Request, image: UploadFile | None = File(None, descr
     photos = await read_photos(image, front, back, images)
     expected = await read_expectations(request, a)
     langs = await read_message_lang(request)
+    straight = await read_straighten(request)
     cache = STATE["cache"]
-    key = _cache_key(request_id, photos, client, expected, langs)
+    key = _cache_key(request_id, photos, client, expected, langs, straight)
     if key and (hit := cache.get(key)) is not None:
         return hit
-    result = await run_in_threadpool(lambda: a.process(request_id=request_id, photos=photos))
+    result = await run_in_threadpool(lambda: a.process(request_id=request_id, photos=photos, straighten=straight))
     result = await run_in_threadpool(apply_rules, a, result, expected, langs)   # after the pipeline, before it is stored
     result = await run_in_threadpool(_record, a, result, photos, "api", store, client)
     if key:
@@ -185,6 +206,8 @@ async def validate_stream(request: Request, image: UploadFile | None = File(None
                           expected_fields: str | None = Form(None, description='custom rules: JSON object, e.g. '
                                                                                             '{"card_number": "2210457783"}'),
                           message_lang: str | None = Form(None, description="message languages for this request"),
+                          straighten: bool | None = Form(None, description="straighten the card for this request "
+                                                                          "(true/false); default: normalise.straighten"),
                           mode: Literal["delta", "snapshot"] = "delta", store: bool = True,
                           a: CardAgent = Depends(agent), client: str | None = Depends(require_client)):
     """Server-Sent Events: the run step by step (StepState objects, see GET /v1/pipeline/steps).
@@ -198,6 +221,7 @@ async def validate_stream(request: Request, image: UploadFile | None = File(None
     photos = await read_photos(image, front, back, images)
     expected = await read_expectations(request, a)
     langs = await read_message_lang(request)
+    straight = await read_straighten(request)
     rid = request_id or f"req_{uuid.uuid4().hex[:8]}"
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
@@ -209,7 +233,8 @@ async def validate_stream(request: Request, image: UploadFile | None = File(None
 
     async def worker():
         try:
-            result = await run_in_threadpool(lambda: a.process(request_id=rid, trace=on_stage, photos=photos))
+            result = await run_in_threadpool(lambda: a.process(request_id=rid, trace=on_stage, photos=photos,
+                                                               straighten=straight))
             result = await run_in_threadpool(apply_rules, a, result, expected, langs)   # after the pipeline, before it is stored
             await queue.put(("result", await run_in_threadpool(_record, a, result, photos, "stream", store, client)))
         except Exception as e:                                    # noqa: BLE001 - reported to the client

@@ -57,8 +57,9 @@ class QualityInfo(BaseModel):
     glare_ratio: float
     passed: bool
     issues: list[str]
-    card_detected: bool | None = None
-    detector: str | None = None
+    card_detected: bool | None = None  # outline found and perspective corrected (null: straighten off)
+    detector: str | None = None        # colour | edges | frame (already cropped to the card) | none | off
+    straighten: bool | None = None     # straightening on for this photo (setting or the request's straighten=)
     rotation: int | None = None
     aligned_to_reference: bool | None = None
 

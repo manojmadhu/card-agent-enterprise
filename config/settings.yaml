@@ -84,6 +84,12 @@ quality:
   brightness_min: 0.15
   brightness_max: 0.92
 
+# Straighten the card (find its outline, correct the perspective). false = use photos as taken (for
+# clients that send photos cropped to the card); a request can override it with straighten=true|false.
+# Changeable at runtime (Decision settings / PATCH /v1/settings).
+normalise:
+  straighten: true
+
 # AI classification: switched on/off and connected (endpoint, model, secret key, mode) at runtime through
 # the admin API / web console (/v1/ai/config, stored in Qdrant). Only these guard rails live here.
 ai:

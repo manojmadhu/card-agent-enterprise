@@ -180,12 +180,13 @@ class CardAgent:
     # ------------------------------------------------------------------ main entry
     def process(self, image_bytes: bytes | None = None, request_id: str | None = None, today: date | None = None,
                 trace: Callable[..., None] | None = None, settings: Settings | None = None,
-                photos: list[Photo] | None = None) -> dict:
+                photos: list[Photo] | None = None, straighten: bool | None = None) -> dict:
         """Validate one card from one photo (image_bytes) or from up to two photos of its sides (photos).
 
         trace (optional): called as trace("start", step, photo=i) / trace("done", step, data, photo=i)
         for each stage, for the live step-by-step stream. settings (optional): use these instead of the
-        live settings for this call only (what-if evaluations)."""
+        live settings for this call only (what-if evaluations). straighten (optional): this request's
+        choice, overriding normalise.straighten."""
         emit = trace or _no_trace
         if photos is None:
             photos = [Photo(image_bytes, None, "image")]
@@ -193,6 +194,8 @@ class CardAgent:
             raise ValueError(f"send 1 to {MAX_PHOTOS} photos")
         self.refresh_if_changed()
         s = settings or self.s
+        if straighten is not None and straighten != s.normalise.straighten:
+            s = s.model_copy(update={"normalise": s.normalise.model_copy(update={"straighten": straighten})})
         st = self.state                                        # pin state for this request
         ai = self.ai                                           # and the AI classifier (None = off)
         ai_fields = self.ai_fields                             # and AI field extraction (None = off)
@@ -458,13 +461,14 @@ class CardAgent:
             return w
         emit("start", "normalise", photo=i)
         t = time.perf_counter()
-        card, w.ninfo = normalise.normalise(img)
+        card, w.ninfo = normalise.normalise(img, straighten=s.normalise.straighten)
         ms = stage("normalise", t)
         emit("done", "normalise", {"info": w.ninfo, "card": card, "ms": ms}, photo=i)
         emit("start", "ocr", photo=i)
         t = time.perf_counter()
         w.card, w.full, w.rotation = self._ocr_orientation(card, st.keywords)
-        w.quality.update(card_detected=w.ninfo["card_detected"], detector=w.ninfo["detector"], rotation=w.rotation)
+        w.quality.update(card_detected=w.ninfo["card_detected"], detector=w.ninfo["detector"],
+                         straighten=w.ninfo["straighten"], rotation=w.rotation)
         ms = stage("ocr_full", t)
         emit("done", "ocr", {"ocr": w.full, "rotation": w.rotation, "card": w.card, "ms": ms}, photo=i)
         emit("start", "embed", photo=i)

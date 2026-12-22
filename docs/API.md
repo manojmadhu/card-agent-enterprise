@@ -69,6 +69,7 @@ Multipart form, **one card per request, 1 or 2 photos** (one per side):
 | `front`, `back` | a photo of that side; the label is trusted unless the photo clearly shows the other side |
 | `images` | 1–2 photos (repeat the field); the sides are detected |
 | `request_id` | text, optional |
+| `straighten` | `true` / `false`, optional (form field or query parameter): straighten the card for this request, overriding the setting `normalise.straighten` (section 5). `false` = the photo is used as taken, for clients that send photos already cropped to the card. Any other value: `422` |
 
 Query: `store` (default `true`). No photo, or more than 2, answers `422`. Cards printed on both sides
 are explained in [Two-sided cards](TWO_SIDED_CARDS.md).
@@ -119,6 +120,16 @@ decided; section 9), `AI_FIELDS` (REVIEW, only with `fields_review`: a field was
 result has `message` (one text from all the reasons), `message_lang`, `messages` (every language
 available) and `message_source` (`ai` or `reasons`); send `message_lang` (e.g. `ar` or `ar,en`) to choose
 the languages for one request.
+
+**Straightening (`quality`).** `straighten` (on for this photo or not), `detector` and `card_detected`:
+`colour` / `edges` = the card's outline was found and its perspective corrected (`card_detected: true`);
+`frame` = the photo is already cropped to the card (something printed on it looked like a card), used
+whole; `none` = no outline found, used whole; `off` = straightening off, used as taken
+(`card_detected: null`). Without an outline a portrait photo is turned to landscape, never squashed.
+An outline must look like a card: card proportions, corners near 90°, opposite sides of similar length,
+10–98.5 % of the photo and not touching its border. Faint edges (a dark card on a dark background) are
+searched only when the normal edge levels find nothing. When straightening is off, the alignment to the
+matched reference image still corrects tilt.
 
 **Where a value came from.** `fields.*.source` is `ocr_layout` (the OCR line(s) inside the field box),
 `ocr_roi` (a second OCR pass on the crop of the box), `ocr_label` (the text next to or under the field's
@@ -280,7 +291,8 @@ thresholds and weights can be overridden; models, OCR, storage and credentials s
 Tunable sections: `scoring.*` (family/variant weights, `family_min`, `family_margin`, `variant_min`,
 `variant_margin`, `reject_below`, `geometry_required_without_text`, `field_min_confidence`,
 `sides_mismatch_geometry`),
-`quality.*`, `retrieval.*` except `orb_features`, and `embedder.similarity_floor`.
+`quality.*`, `normalise.straighten` (default `true`; a request can override it with `straighten=`,
+section 1), `retrieval.*` except `orb_features`, and `embedder.similarity_floor`.
 
 ```bash
 curl -X PATCH -H "$H" -H "Content-Type: application/json" \

@@ -179,11 +179,18 @@ class StepTrace:
     def _done_normalise(self, d):
         info = d["info"]
         self.normalised_url = card_data_url(d["card"])
-        detected = info["card_detected"]
-        return [self._set("normalise", "pass" if detected else "warn",
-                          "warped to 1012×638" + ("" if detected else " · card edges not found, full frame used"),
+        detected, det = info["card_detected"], info["detector"]
+        if det == "off":
+            status, summary = "pass", "straightening off · photo used as taken, 1012×638"
+        elif det == "frame":
+            status, summary = "pass", "photo already cropped to the card · used whole, 1012×638"
+        elif detected:
+            status, summary = "pass", "warped to 1012×638"
+        else:
+            status, summary = "warn", "warped to 1012×638 · card edges not found, full frame used"
+        return [self._set("normalise", status, summary,
                           {"size": [1012, 638], "orientation": 0, "tried": [{"deg": 0}],
-                           "card_detected": detected, "detector": info["detector"]}, d["ms"])]
+                           "card_detected": detected, "detector": det, "straighten": info.get("straighten", True)}, d["ms"])]
 
     def _done_ocr(self, d):
         o, rot = d["ocr"], d["rotation"]

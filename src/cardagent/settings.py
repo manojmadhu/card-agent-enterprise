@@ -85,6 +85,12 @@ class EvaluationCfg(BaseModel):
     min_status_agreement: float = 0.90
 
 
+class BackupCfg(BaseModel):
+    """Backups of Qdrant collections (/v1/backups): files kept on the API server."""
+    store_dir: str = "data/backups"
+    max_upload_bytes: int = 5_000_000_000   # largest backup file accepted for upload (restore)
+
+
 class ScoringCfg(BaseModel):
     family_weights: dict[str, float] = {"text": 0.40, "embed": 0.20, "geometry": 0.30, "colour": 0.10}
     variant_weights: dict[str, float] = {"colour": 0.40, "keyword": 0.25, "geometry": 0.15,
@@ -188,6 +194,7 @@ class Settings(BaseSettings):
     qdrant: QdrantCfg = QdrantCfg()
     runs: RunsCfg = RunsCfg()
     evaluation: EvaluationCfg = EvaluationCfg()
+    backup: BackupCfg = BackupCfg()
     ocr: OcrCfg = OcrCfg()
     retrieval: RetrievalCfg = RetrievalCfg()
     scoring: ScoringCfg = ScoringCfg()

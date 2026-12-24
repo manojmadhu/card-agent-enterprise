@@ -13,6 +13,7 @@ fields, validates them, and returns a strict JSON decision: `ACCEPT` / `REVIEW` 
 - Optional AI classification, OCR + AI (fields and card type) and result messages (switchable, self-hosted model) and API keys for clients: [docs/AI_CLASSIFICATION.md](docs/AI_CLASSIFICATION.md), [docs/API.md](docs/API.md) §9
 - Field extraction from OCR line positions, field boxes per reference image (marked or detected): [docs/FIELD_LAYOUT.md](docs/FIELD_LAYOUT.md)
 - Custom rules after the pipeline (shared and per-programme rules, admin-defined request parameters): [docs/CUSTOM_RULES.md](docs/CUSTOM_RULES.md)
+- Backup and restore of the Qdrant collections (download, upload, restore into the same or a new collection): [docs/API.md](docs/API.md) §11
 
 ## What the platform does
 | Feature | Endpoints |

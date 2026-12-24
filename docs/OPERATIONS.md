@@ -78,7 +78,9 @@ from a replica already running the new embedder); then re-run the evaluation and
 `embedder.similarity_floor`.
 
 **Backups.** Qdrant holds the cards, vectors, runs, review decisions, settings overrides and
-evaluations: snapshot all four collections (`POST /collections/cardagent_refs/snapshots`, and the same
+evaluations: back them up from the console (**Backup & restore**) or `POST /v1/backups` (download the
+file, restore it with `POST /v1/backups/{id}/restore`; [API.md](API.md) §11), or snapshot all four
+collections in Qdrant (`POST /collections/cardagent_refs/snapshots`, and the same
 for `cardagent_families`, `cardagent_runs`, `cardagent_evaluations` on the Qdrant API) on a schedule.
 Back up the `reference_store` volume (reference images uploaded through the API — needed to re-embed
 after an embedder change) and, if you keep them, `run_store` and `evaluations`. Registry-owned cards
@@ -183,6 +185,7 @@ Recommended rollout: shadow mode → assisted (staff confirm) → automatic ACCE
 | Many `AI_ASSISTED` in the review queue | expected while `review_ai_decisions` is on: review them, then evaluate before switching it off |
 | Clients get `401` on validation after keys were switched on | the client sends no / a revoked `X-API-Key`; `GET /v1/access` lists the keys; switching `require_api_key` off reopens within 5 s |
 | Latency regression | `cardagent_stage_seconds`; reduce `retrieval.max_verify_refs`; add CPU cores/workers |
+| Cards, settings or rules lost / changed by mistake | restore the last backup of `<prefix>_families` and `<prefix>_refs` (console **Backup & restore**, or `POST /v1/backups/{id}/restore`); the current data is backed up first (safety backup), so the restore can be undone |
 
 ## 8. Issuer verification (`lookup` rule)
 Register a verifier at startup to check membership status against an issuer API or internal table:

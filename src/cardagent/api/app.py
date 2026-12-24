@@ -28,7 +28,7 @@ from ..observability.telemetry import setup_logging
 from ..settings import get_settings
 from ..store.base import StoreUnavailable
 from .deps import STATE
-from .routes import access, ai, cards, custom_rules, evaluations, registry, runs, settings, validate
+from .routes import access, ai, backups, cards, custom_rules, evaluations, registry, runs, settings, validate
 
 log = logging.getLogger("cardagent.api")
 PRUNE_EVERY_S = 3600
@@ -92,7 +92,7 @@ app = FastAPI(title="Card Validation Agent", version=__version__, lifespan=lifes
               description="Self-hosted validation of GCC discount and membership cards. "
                           "Admin endpoints need the X-Admin-Token header. Validation endpoints need X-API-Key "
                           "once API keys are required (PATCH /v1/access).")
-for r in (validate, cards, registry, runs, settings, evaluations, ai, access, custom_rules):
+for r in (validate, cards, registry, runs, settings, evaluations, ai, access, custom_rules, backups):
     app.include_router(r.router)
 
 DOCS_ASSETS = Path(__file__).parent / "static" / "docs"

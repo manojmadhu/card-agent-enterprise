@@ -53,6 +53,7 @@ services:
       - reference_store:/app/data/reference_store   # copies of reference images uploaded via the API
       - run_store:/app/data/run_store         # photos of validated cards (run history, review queue)
       - evaluations:/app/data/evaluations     # evaluation sets and reports
+      - backups:/app/data/backups             # backups of the Qdrant collections (/v1/backups)
       - ../models/paddleocr:/app/models/paddleocr:ro   # Arabic OCR model (python tools/download_ocr_models.py)
     # Host address and port, set in deploy/.env. Default 127.0.0.1:8080 = this machine only.
     # CARDAGENT_PUBLISH_ADDR=0.0.0.0 + CARDAGENT_PUBLISH_PORT=8090 = other machines on port 8090.
@@ -92,4 +93,5 @@ volumes:
   reference_store: {}
   run_store: {}
   evaluations: {}
+  backups: {}
   ollama: {}

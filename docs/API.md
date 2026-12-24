@@ -51,6 +51,12 @@ One API for every operation. Interactive OpenAPI docs: `http://<host>:8080/docs`
 | | GET / DELETE | `/v1/evaluations/{evaluation_id}` | admin |
 | AI classification | GET / PATCH / DELETE | `/v1/ai/config` | admin |
 | | POST | `/v1/ai/test` | admin |
+| Backups | GET | `/v1/backups/qdrant` | admin |
+| | GET / POST | `/v1/backups` | admin |
+| | POST | `/v1/backups/upload` | admin |
+| | GET / DELETE | `/v1/backups/{backup_id}` | admin |
+| | GET | `/v1/backups/{backup_id}/download` | admin |
+| | POST | `/v1/backups/{backup_id}/restore` | admin |
 | API keys | GET / PATCH | `/v1/access` | admin |
 | | POST | `/v1/access/keys` | admin |
 | | DELETE | `/v1/access/keys/{key_id}` | admin |
@@ -456,3 +462,53 @@ shared rules that are on for it run, then its own. Details and examples: [CUSTOM
 | `POST /v1/rules/custom/rules/copy` | copy rules between programmes (`add`: copies off; `replace`) |
 | `PUT /v1/rules/custom/programmes/{id}` | a programme's own rules on/off, shared rules off for it |
 | `POST /v1/rules/custom/test` | check a stored run (`run_id`) or a `result` against the rules, nothing saved |
+
+## 11. Backup and restore of the Qdrant collections (admin)
+
+Back up any collection of the agent's Qdrant (the connection in `qdrant.*`), download the file, and
+restore it later, also on another server. Console: **System → Backup & restore**.
+
+| Endpoint | Notes |
+|---|---|
+| `GET /v1/backups/qdrant` | the connection (`mode` server / in-process / embedded, `url` without the key, `api_key_set`), `connected`, `prefix`, and every collection: `name`, `agent` (one of this agent's, `<prefix>_*`), `points`, `vectors` (`dense`, `named`, `none`), `vector_size`, `payload_indexes` |
+| `GET /v1/backups` | stored backups, newest first: `id`, `created_at`, `note`, `origin` (`manual`, `upload`, `safety`), `collections` (`name`, `points`, `vector_size`), `points`, `bytes`, `filename` |
+| `POST /v1/backups` | `{"collections": ["cardagent_refs", "cardagent_families"], "note": "before the sync"}` → `201` and the backup. Unknown collection: `404` |
+| `POST /v1/backups/upload` | multipart `file` (a downloaded backup) + optional `note` → `201`; the whole file is checked first (`422` if it is not a backup or is cut off; `413` above `backup.max_upload_bytes`). It gets a new id; `source_id` is the id it had |
+| `GET /v1/backups/{id}` · `DELETE /v1/backups/{id}` | one backup / remove it |
+| `GET /v1/backups/{id}/download` | the file, `qdrant-<id>.jsonl.gz` |
+| `POST /v1/backups/{id}/restore` | `{"collections": [...], "targets": {"cardagent_refs": "refs_copy"}, "safety_backup": true, "force": false}`; all optional. Default: every collection of the backup, into the collection of the same name |
+
+**Restore replaces** each target collection: it is deleted, created again with the backed-up vector
+configuration and payload indexes, filled with every point, and its point count is checked. With
+`safety_backup` (default on) the current content of every target that exists is backed up first; the
+response's `safety_backup` is that backup (origin `safety`), so a restore can be undone by restoring it.
+Restoring one of the agent's own collections (`<prefix>_*`) bumps the registry revision and reloads the
+agent, so cards, settings, AI configuration, custom rules and API keys from the backup are served at once
+on every replica (`reloaded`: the registry version). Restoring the reference vectors (`<prefix>_refs`)
+with another vector size than the service's embedder answers `409` unless `force: true`.
+`targets` restores under another name (e.g. to compare or check a backup without touching live data).
+One backup or restore runs at a time (`409` while one is running).
+
+What the agent's collections hold: `<prefix>_refs` reference vectors (+ ORB keypoints),
+`<prefix>_families` card programmes, settings overrides, AI configuration, custom rules, API keys and the
+revision; `<prefix>_runs` the run history and review queue; `<prefix>_evaluations` evaluation sets and
+reports. Files outside Qdrant are **not** in a backup: reference images (`qdrant.reference_store_dir`),
+run photos (`runs.store_dir`), evaluation files (`evaluation.store_dir`); back those folders up with the
+host's file backup.
+
+**File format** (one gzip-compressed JSON-lines file, readable by any tool): a `backup` header line, then
+per collection a `collection` line (vector configuration, payload indexes, point count), one `point` line
+per point (`id`, vector `v` with dense vectors as base64 float32, payload `p`) and an `end` line with the
+count. Backups are kept in `backup.store_dir` (default `data/backups`; the `backups` volume in
+docker-compose). They contain personal data (runs, card numbers): keep downloads as protected as the
+database.
+
+```bash
+H="X-Admin-Token: $CARDAGENT_API__ADMIN_TOKEN"
+curl -X POST -H "$H" -H "Content-Type: application/json" -d '{"collections": ["cardagent_refs", "cardagent_families"]}' \
+     http://127.0.0.1:8080/v1/backups                                    # -> {"id": "bk_20261224-101500_3fa2c1", ...}
+curl -H "$H" -o backup.jsonl.gz http://127.0.0.1:8080/v1/backups/bk_20261224-101500_3fa2c1/download
+curl -X POST -H "$H" -F file=@backup.jsonl.gz http://127.0.0.1:8080/v1/backups/upload      # on another server
+curl -X POST -H "$H" -H "Content-Type: application/json" -d '{}' http://127.0.0.1:8080/v1/backups/<id>/restore
+```
+

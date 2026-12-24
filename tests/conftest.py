@@ -24,6 +24,7 @@ os.environ.update({
     "CARDAGENT_REGISTRY_DIR": str(_TMP / "registry"),
     "CARDAGENT_RUNS__STORE_DIR": str(_TMP / "run_store"),
     "CARDAGENT_EVALUATION__STORE_DIR": str(_TMP / "evaluations"),
+    "CARDAGENT_BACKUP__STORE_DIR": str(_TMP / "backups"),
     "CARDAGENT_EMBEDDER__KIND": "classic",
     "CARDAGENT_EMBEDDER__SIMILARITY_FLOOR": "0.55",
     "CARDAGENT_VLM__ENABLED": "false",

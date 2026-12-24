@@ -30,6 +30,10 @@ evaluation:                        # labelled evaluation sets and reports
   min_accept_precision: 0.99       # gate
   min_status_agreement: 0.90       # gate
 
+backup:                            # backups of the Qdrant collections (/v1/backups, console: Backup & restore)
+  store_dir: data/backups          # backup files kept on the API server; back this folder up too
+  max_upload_bytes: 5000000000     # largest backup file accepted for upload
+
 embedder:
   kind: dinov2_onnx                    # classic (no model, CPU) | dinov2_onnx (recommended for production)
   onnx_path: models/dinov2/dinov2_vits14.onnx

@@ -56,7 +56,7 @@ COPY --from=dinov2 /out/dinov2_vits14.onnx ./models/dinov2/dinov2_vits14.onnx
 RUN python -c "import onnxruntime as o; s = o.InferenceSession('models/dinov2/dinov2_vits14.onnx', providers=['CPUExecutionProvider']); print('DINOv2 ONNX ok, output', s.get_outputs()[0].shape)"
 # OCR: PaddleOCR models on ONNX Runtime (PP-OCRv6 shipped in the rapidocr package); mount
 # models/paddleocr for the Arabic recogniser. Tesseract is installed as an alternative engine.
-RUN useradd -r -u 10001 agent && mkdir -p /app/data/reference_store /app/data/run_store /app/data/evaluations /app/models \
+RUN useradd -r -u 10001 agent && mkdir -p /app/data/reference_store /app/data/run_store /app/data/evaluations /app/data/backups /app/models \
     && chown -R agent /app/data
 USER agent
 # Fail the image build on an invalid registry. The vectors live in Qdrant and are synced at deploy

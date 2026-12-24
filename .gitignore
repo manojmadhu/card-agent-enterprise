@@ -5,6 +5,7 @@ models/
 *.egg-info/
 data/reference_store/
 data/run_store/
+data/backups/
 data/evaluations/
 registry/.deleted/
 dinov2-small/

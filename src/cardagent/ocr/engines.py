@@ -10,6 +10,7 @@ tesseract  Tesseract 5 (eng+ara), classic OCR on a binarised image. Works well o
 """
 from __future__ import annotations
 
+import copy
 import logging
 import os
 import re
@@ -158,6 +159,23 @@ def _crop_quad(img: np.ndarray, box) -> np.ndarray:
     return np.rot90(crop) if h / max(w, 1) >= 1.5 else crop
 
 
+class _ThreadSafeOcr:
+    """One RapidOCR instance used by many request threads. RapidOCR stores the options of a call (use_det,
+    use_rec, ...) on itself, so parallel calls with different options could swap them: a Latin field crop
+    then failed with "'TextDetOutput' object has no attribute 'txts'" while another thread read an Arabic
+    one. Each call runs on a shallow copy: its own options, the same loaded models (ONNX Runtime
+    sessions are safe to run from several threads)."""
+
+    def __init__(self, ocr, detect: bool):
+        if detect:                            # load now: a copy would otherwise load its own model
+            ocr._load_det_model()
+        ocr._load_rec_model()
+        self._ocr = ocr
+
+    def __call__(self, *args, **kwargs):
+        return copy.copy(self._ocr)(*args, **kwargs)
+
+
 class PaddleOcrEngine:
     """PaddleOCR models on ONNX Runtime (RapidOCR), loaded from local files only - never downloads.
 
@@ -203,18 +221,18 @@ class PaddleOcrEngine:
         det = path(cfg.paddle_det_model, bundled / "PP-OCRv6_det_small.onnx")
         rec = path(cfg.paddle_rec_model, bundled / "PP-OCRv6_rec_small.onnx")
         keys = path(cfg.paddle_rec_keys, None)
-        self._latin = RapidOCR(params=params(True, rec, keys, "ch", "PP-OCRv6", "small"))   # v6: one model, 50 languages
+        self._latin = _ThreadSafeOcr(RapidOCR(params=params(True, rec, keys, "ch", "PP-OCRv6", "small")), True)   # v6: one model, 50 languages
         # field crops: detection capped at 960 px on the LONG side (the default scales the SHORT side up to
         # 736 px, which turns a 700x90 strip into ~5800x736 and takes seconds)
-        self._roi = RapidOCR(params={**params(True, rec, keys, "ch", "PP-OCRv6", "small"),
-                                     "Det.limit_type": "max", "Det.limit_side_len": 960})
+        self._roi = _ThreadSafeOcr(RapidOCR(params={**params(True, rec, keys, "ch", "PP-OCRv6", "small"),
+                                                    "Det.limit_type": "max", "Det.limit_side_len": 960}), True)
         self._ar = None
         ar_model = Path(cfg.paddle_rec_model_ar) if cfg.paddle_rec_model_ar else None
         if ar_model is not None and not ar_model.is_absolute():
             ar_model = root / ar_model
         if ar_model is not None and ar_model.is_file():
-            self._ar = RapidOCR(params=params(False, str(ar_model), _keys_for(str(ar_model), path(cfg.paddle_rec_keys_ar, None)),
-                                              "arabic", "PP-OCRv5", "mobile"))
+            self._ar = _ThreadSafeOcr(RapidOCR(params=params(False, str(ar_model), _keys_for(str(ar_model), path(cfg.paddle_rec_keys_ar, None)),
+                                              "arabic", "PP-OCRv5", "mobile")), False)
         elif ar_model is not None:
             log.warning("Arabic OCR model not found at %s: Arabic text will not be read "
                         "(python tools/download_ocr_models.py)", ar_model)

@@ -223,3 +223,118 @@ def test_list_is_newest_first_within_one_second(loaded, names):
     ids = [loaded.post("/v1/backups", json={"collections": [names["fams"]]}, headers=ADMIN).json()["id"] for _ in range(4)]
     listed = [b["id"] for b in loaded.get("/v1/backups", headers=ADMIN).json()["items"]]
     assert listed[:4] == ids[::-1]
+
+
+# ---- direct download (export) and restore from a file, nothing kept on the server
+
+def _files(st_dir):
+    from pathlib import Path
+    p = Path(st_dir)
+    return sorted(x.name for x in p.iterdir()) if p.is_dir() else []
+
+
+def test_export_streams_a_backup_and_keeps_nothing(loaded, names):
+    from cardagent.settings import get_settings
+    store_dir = get_settings().backup.store_dir
+    before, listed = _files(store_dir), loaded.get("/v1/backups", headers=ADMIN).json()["count"]
+    r = loaded.post("/v1/backups/export", json={"collections": [names["refs"], names["fams"]], "note": "to my pc"},
+                    headers=ADMIN)
+    assert r.status_code == 200 and r.headers["content-type"] == "application/gzip"
+    assert 'filename="qdrant-export-' in r.headers["content-disposition"]
+    recs = lines(r.content)
+    assert recs[0]["origin"] == "export" and recs[0]["note"] == "to my pc"
+    q = {c["name"]: c["points"] for c in loaded.get("/v1/backups/qdrant", headers=ADMIN).json()["collections"]}
+    assert {x["c"]: x["points"] for x in recs if x["type"] == "end"} == {names["refs"]: q[names["refs"]], names["fams"]: q[names["fams"]]}
+    assert _files(store_dir) == before and loaded.get("/v1/backups", headers=ADMIN).json()["count"] == listed
+    assert not B.BUSY.locked()                                                 # released after the stream
+    assert loaded.post("/v1/backups/export", json={"collections": ["nope"]}, headers=ADMIN).status_code == 404
+    assert loaded.post("/v1/backups/export", json={"collections": []}, headers=ADMIN).status_code == 422
+    assert loaded.post("/v1/backups/export", json={"collections": [names["fams"]]}).status_code in (401, 403)
+
+
+def test_restore_from_a_file_without_keeping_it(loaded, names, tmp_path, monkeypatch):
+    from cardagent.settings import get_settings
+    monkeypatch.setenv("CARDAGENT_BACKUP__TEMP_DIR", str(tmp_path / "hold"))
+    get_settings.cache_clear()
+    try:
+        raw = loaded.post("/v1/backups/export", json={"collections": [names["refs"], names["fams"]]}, headers=ADMIN).content
+        listed = loaded.get("/v1/backups", headers=ADMIN).json()["count"]
+        r = loaded.post("/v1/backups/restore-file", files={"file": ("x.jsonl.gz", raw, "application/gzip")},
+                        data={"collections": names["refs"], "targets": json.dumps({names["refs"]: "file_refs"})}, headers=ADMIN)
+        assert r.status_code == 200, r.text
+        out = r.json()
+        assert out["restored"][0]["target"] == "file_refs" and out["safety_backup"] is None and out["reloaded"] is None
+        assert out["file"]["origin"] == "export" and {c["name"] for c in out["file"]["collections"]} == {names["refs"], names["fams"]}
+        assert loaded.get("/v1/backups", headers=ADMIN).json()["count"] == listed            # nothing listed
+        assert _files(tmp_path / "hold") == []                                                # file not kept
+        STATE["agent"].store.client.delete_collection("file_refs")
+
+        # over the live data: deleted card back, safety backup on the server (kept by default)
+        assert loaded.delete("/v1/cards/sa.beta", headers=ADMIN).status_code == 200
+        r = loaded.post("/v1/backups/restore-file", files={"file": ("x.jsonl.gz", raw, "application/gzip")}, headers=ADMIN)
+        assert r.status_code == 200, r.text
+        assert r.json()["safety_backup"]["origin"] == "safety" and r.json()["reloaded"]
+        assert loaded.get("/v1/cards/sa.beta").status_code == 200
+        assert validate(loaded, good(seed=34)).json()["status"] == "ACCEPT"
+        assert _files(tmp_path / "hold") == []
+
+        # a cut-off file changes nothing
+        text = gzip.decompress(raw).decode().splitlines()
+        cut = gzip.compress(("\n".join(text[:-3]) + "\n").encode())
+        n = STATE["agent"].store.client.count(names["refs"]).count
+        r = loaded.post("/v1/backups/restore-file", files={"file": ("x.gz", cut, "application/gzip")}, headers=ADMIN)
+        assert r.status_code == 422 and "incomplete" in r.json()["detail"]
+        assert STATE["agent"].store.client.count(names["refs"]).count == n and _files(tmp_path / "hold") == []
+        bad = lambda **d: loaded.post("/v1/backups/restore-file", files={"file": ("x.gz", raw, "application/gzip")},  # noqa: E731
+                                      data=d, headers=ADMIN).status_code
+        assert bad(targets="not json") == 422 and bad(targets='["x"]') == 422 and bad(collections="other") == 422
+    finally:
+        monkeypatch.delenv("CARDAGENT_BACKUP__TEMP_DIR")
+        get_settings.cache_clear()
+
+
+def test_nothing_kept_on_the_server(loaded, names, monkeypatch):
+    from cardagent.settings import get_settings
+    monkeypatch.setenv("CARDAGENT_BACKUP__KEEP_ON_SERVER", "false")
+    get_settings.cache_clear()
+    try:
+        assert loaded.get("/v1/backups", headers=ADMIN).json()["keep_on_server"] is False
+        r = loaded.post("/v1/backups", json={"collections": [names["fams"]]}, headers=ADMIN)
+        assert r.status_code == 409 and "/v1/backups/export" in r.json()["detail"]
+        assert loaded.post("/v1/backups/upload", files={"file": ("x.gz", b"x", "application/gzip")},
+                           headers=ADMIN).status_code == 409
+        raw = loaded.post("/v1/backups/export", json={"collections": [names["fams"]]}, headers=ADMIN).content
+        listed = loaded.get("/v1/backups", headers=ADMIN).json()["count"]
+        f = {"file": ("x.jsonl.gz", raw, "application/gzip")}
+        r = loaded.post("/v1/backups/restore-file", files=f, data={"safety_backup": "true"}, headers=ADMIN)
+        assert r.status_code == 422 and "download the current data first" in r.json()["detail"]
+        r = loaded.post("/v1/backups/restore-file", files=f, headers=ADMIN)            # default: no safety backup
+        assert r.status_code == 200 and r.json()["safety_backup"] is None and r.json()["reloaded"]
+        assert loaded.get("/v1/backups", headers=ADMIN).json()["count"] == listed
+        assert validate(loaded, good(seed=35)).json()["status"] == "ACCEPT"
+    finally:
+        monkeypatch.delenv("CARDAGENT_BACKUP__KEEP_ON_SERVER")
+        get_settings.cache_clear()
+    assert loaded.get("/v1/backups", headers=ADMIN).json()["keep_on_server"] is True
+
+
+def test_a_cancelled_download_frees_the_lock(loaded, names):
+    import gc
+    from qdrant_client import models as m
+    c = STATE["agent"].store.client
+    c.create_collection("big", vectors_config=m.VectorParams(size=64, distance=m.Distance.COSINE))
+    rng = __import__("numpy").random.default_rng(0)
+    c.upsert("big", [m.PointStruct(id=i, vector=rng.random(64).tolist(), payload={"t": "x" * 2000}) for i in range(3000)])
+    try:
+        with loaded.stream("POST", "/v1/backups/export", json={"collections": ["big"]}, headers=ADMIN) as r:
+            assert r.status_code == 200
+            next(r.iter_bytes())                                               # read a little, then hang up
+        gc.collect()
+        for _ in range(50):
+            if not B.BUSY.locked():
+                break
+            __import__("time").sleep(0.1)
+        assert not B.BUSY.locked()
+        assert loaded.post("/v1/backups/export", json={"collections": [names["fams"]]}, headers=ADMIN).status_code == 200
+    finally:
+        c.delete_collection("big")

@@ -14,7 +14,9 @@ the in-process mode alike, and can be restored into another Qdrant server or ver
     ...                                                                          (next collection)
 
 Dense vectors are stored as base64 float32 ({"f32": "..."}), exact and about 4x smaller than JSON numbers.
-Files: <store_dir>/<id>.jsonl.gz plus <id>.json (what the backup holds, for listing).
+Files: <store_dir>/<id>.jsonl.gz plus <id>.json (what the backup holds, for listing). The same file can be
+streamed straight to the caller instead (export, origin "export": nothing is kept on the server), and a
+file can be restored without being kept (restore_path).
 
 Only collections are backed up. Files outside Qdrant (reference images in qdrant.reference_store_dir, run
 photos in runs.store_dir) are not part of a backup.
@@ -213,13 +215,49 @@ class BackupStore:
         meta.unlink(missing_ok=True)
 
     # ---- create
-    def create(self, names: list[str], note: str = "", origin: str = "manual") -> dict:
+    def check_names(self, names: list[str]) -> list[str]:
         names = list(dict.fromkeys(n for n in names if n))
         if not names:
             raise BackupError("collections: choose at least one collection")
         missing = [n for n in names if not self._exists(n)]
         if missing:
             raise NotFound(", ".join(missing))
+        return names
+
+    def _lines(self, names: list[str], bid: str, note: str, origin: str, summary: list) -> Iterator[str]:
+        """The backup file's lines; appends {name, points, vector_size} to summary per finished collection."""
+        yield json.dumps({"type": "backup", "format": FORMAT, "version": VERSION, "id": bid, "created_at": _now(),
+                          "note": note, "origin": origin, "collections": names}) + "\n"
+        for name in names:
+            cfg = collection_config(self.client, name)
+            expected = self.client.count(name, exact=True).count
+            yield json.dumps({"type": "collection", "name": name, **cfg, "points": expected}) + "\n"
+            n = 0
+            for p in self._scroll(name):
+                yield json.dumps({"type": "point", "c": name, "id": p.id, "v": _enc_vec(p.vector),
+                                  "p": p.payload or {}}, ensure_ascii=False) + "\n"
+                n += 1
+            yield json.dumps({"type": "end", "c": name, "points": n}) + "\n"
+            summary.append({"name": name, "points": n, "vector_size": vector_size(cfg)})
+
+    def stream(self, names: list[str], note: str = "") -> Iterator[bytes]:
+        """The backup file as gzip chunks, built while it is sent (export: nothing is written to disk). A
+        transfer cut off half way gives a file without its last "end" line, which restore refuses."""
+        import io
+        names = self.check_names(names)
+        buf = io.BytesIO()
+        gz = gzip.GzipFile(fileobj=buf, mode="wb", compresslevel=6)
+        for line in self._lines(names, new_id(), note, "export", []):
+            gz.write(line.encode("utf-8"))
+            if buf.tell() >= 1 << 20:
+                yield buf.getvalue()
+                buf.seek(0)
+                buf.truncate()
+        gz.close()
+        yield buf.getvalue()
+
+    def create(self, names: list[str], note: str = "", origin: str = "manual") -> dict:
+        names = self.check_names(names)
         self.ensure_dir()
         bid, started = new_id(), time.monotonic()
         data, meta = self._paths(bid)
@@ -227,19 +265,8 @@ class BackupStore:
         summary = []
         try:
             with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=6) as f:
-                f.write(json.dumps({"type": "backup", "format": FORMAT, "version": VERSION, "id": bid,
-                                    "created_at": _now(), "note": note, "origin": origin, "collections": names}) + "\n")
-                for name in names:
-                    cfg = collection_config(self.client, name)
-                    expected = self.client.count(name, exact=True).count
-                    f.write(json.dumps({"type": "collection", "name": name, **cfg, "points": expected}) + "\n")
-                    n = 0
-                    for p in self._scroll(name):
-                        f.write(json.dumps({"type": "point", "c": name, "id": p.id, "v": _enc_vec(p.vector),
-                                            "p": p.payload or {}}, ensure_ascii=False) + "\n")
-                        n += 1
-                    f.write(json.dumps({"type": "end", "c": name, "points": n}) + "\n")
-                    summary.append({"name": name, "points": n, "vector_size": vector_size(cfg)})
+                for line in self._lines(names, bid, note, origin, summary):
+                    f.write(line)
             tmp.replace(data)
         except Exception:
             tmp.unlink(missing_ok=True)
@@ -318,8 +345,11 @@ class BackupStore:
     # ---- restore
     def plan(self, bid: str, collections: list[str] | None, targets: dict[str, str] | None) -> list[dict]:
         """[{name, target, points, vector_size, exists}] for the chosen collections of a backup."""
-        info = self.get(bid)
-        have = {c["name"]: c for c in info["collections"]}
+        return self.plan_for(self.get(bid)["collections"], collections, targets)
+
+    def plan_for(self, held: list[dict], collections: list[str] | None, targets: dict[str, str] | None) -> list[dict]:
+        """The same for a backup file's collections (inspect()["collections"])."""
+        have = {c["name"]: c for c in held}
         chosen = list(dict.fromkeys(collections or have))
         unknown = [c for c in chosen if c not in have]
         if unknown:
@@ -343,7 +373,10 @@ class BackupStore:
     def restore(self, bid: str, plan: list[dict]) -> list[dict]:
         """Replace each target collection with the backup's copy: delete it, create it with the backed-up
         configuration and payload indexes, upsert every point, check the count."""
-        path = self.file(bid)
+        return self.restore_path(self.file(bid), plan)
+
+    def restore_path(self, path: Path, plan: list[dict]) -> list[dict]:
+        """restore() from any backup file (inspected first), e.g. an upload that is not kept."""
         by_name = {p["name"]: p for p in plan}
         done, cur, batch = [], None, []
 

@@ -89,6 +89,10 @@ class BackupCfg(BaseModel):
     """Backups of Qdrant collections (/v1/backups): files kept on the API server."""
     store_dir: str = "data/backups"
     max_upload_bytes: int = 5_000_000_000   # largest backup file accepted for upload (restore)
+    # false = never keep backups on the API server: only "download" (export) and "restore from file";
+    # creating, uploading and server-side safety backups are refused
+    keep_on_server: bool = True
+    temp_dir: str = ""                      # where a file is held while it is restored ("" = system temp)
 
 
 class ScoringCfg(BaseModel):

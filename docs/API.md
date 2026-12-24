@@ -57,6 +57,8 @@ One API for every operation. Interactive OpenAPI docs: `http://<host>:8080/docs`
 | | GET / DELETE | `/v1/backups/{backup_id}` | admin |
 | | GET | `/v1/backups/{backup_id}/download` | admin |
 | | POST | `/v1/backups/{backup_id}/restore` | admin |
+| | POST | `/v1/backups/export` | admin |
+| | POST | `/v1/backups/restore-file` | admin |
 | API keys | GET / PATCH | `/v1/access` | admin |
 | | POST | `/v1/access/keys` | admin |
 | | DELETE | `/v1/access/keys/{key_id}` | admin |
@@ -477,6 +479,8 @@ restore it later, also on another server. Console: **System → Backup & restore
 | `GET /v1/backups/{id}` · `DELETE /v1/backups/{id}` | one backup / remove it |
 | `GET /v1/backups/{id}/download` | the file, `qdrant-<id>.jsonl.gz` |
 | `POST /v1/backups/{id}/restore` | `{"collections": [...], "targets": {"cardagent_refs": "refs_copy"}, "safety_backup": true, "force": false}`; all optional. Default: every collection of the backup, into the collection of the same name |
+| `POST /v1/backups/export` | `{"collections": [...], "note": "..."}` → the backup file itself (`qdrant-export-<time>.jsonl.gz`), streamed while it is built. **Nothing is kept on the server** and it is not listed. A transfer cut off half way gives a file that restore refuses (its last collection is incomplete) |
+| `POST /v1/backups/restore-file` | multipart `file` + optional `collections` (comma-separated, default all), `targets` (JSON object), `safety_backup`, `force`: restore straight from a file. The file is held in `backup.temp_dir` (default: the system temp folder) only while it is checked in full and restored, then deleted. `safety_backup` defaults to on when backups are kept on the server. Response adds `file` (`source_id`, `created_at`, `origin`, `collections`) |
 
 **Restore replaces** each target collection: it is deleted, created again with the backed-up vector
 configuration and payload indexes, filled with every point, and its point count is checked. With
@@ -487,7 +491,14 @@ agent, so cards, settings, AI configuration, custom rules and API keys from the 
 on every replica (`reloaded`: the registry version). Restoring the reference vectors (`<prefix>_refs`)
 with another vector size than the service's embedder answers `409` unless `force: true`.
 `targets` restores under another name (e.g. to compare or check a backup without touching live data).
-One backup or restore runs at a time (`409` while one is running).
+One backup, download or restore runs at a time (`409` while one is running).
+
+**Keep nothing on the server.** With `backup.keep_on_server: false` (settings.yaml, startup) the API never
+writes a backup: `POST /v1/backups` and `/upload` answer `409`, and a restore with `safety_backup: true`
+over collections that exist answers `422`. Download (`/export`) and `/restore-file` work as usual; to be
+able to undo a restore, download the current data first (the console does this when *Download the current
+data to my PC first* is on). `GET /v1/backups` reports `keep_on_server`. With a read-only container,
+`/tmp` is usually memory (tmpfs): for large files point `backup.temp_dir` at a volume.
 
 What the agent's collections hold: `<prefix>_refs` reference vectors (+ ORB keypoints),
 `<prefix>_families` card programmes, settings overrides, AI configuration, custom rules, API keys and the
@@ -499,8 +510,8 @@ host's file backup.
 **File format** (one gzip-compressed JSON-lines file, readable by any tool): a `backup` header line, then
 per collection a `collection` line (vector configuration, payload indexes, point count), one `point` line
 per point (`id`, vector `v` with dense vectors as base64 float32, payload `p`) and an `end` line with the
-count. Backups are kept in `backup.store_dir` (default `data/backups`; the `backups` volume in
-docker-compose). They contain personal data (runs, card numbers): keep downloads as protected as the
+count. Downloaded (`/export`) and stored backups have the same format. Backups are kept in
+`backup.store_dir` (default `data/backups`; the `backups` volume in docker-compose). They contain personal data (runs, card numbers): keep downloads as protected as the
 database.
 
 ```bash
@@ -510,5 +521,9 @@ curl -X POST -H "$H" -H "Content-Type: application/json" -d '{"collections": ["c
 curl -H "$H" -o backup.jsonl.gz http://127.0.0.1:8080/v1/backups/bk_20261224-101500_3fa2c1/download
 curl -X POST -H "$H" -F file=@backup.jsonl.gz http://127.0.0.1:8080/v1/backups/upload      # on another server
 curl -X POST -H "$H" -H "Content-Type: application/json" -d '{}' http://127.0.0.1:8080/v1/backups/<id>/restore
+# straight to / from a file, nothing kept on the server
+curl -X POST -H "$H" -H "Content-Type: application/json" -d '{"collections": ["cardagent_refs", "cardagent_families"]}' \
+     -o qdrant.jsonl.gz http://127.0.0.1:8080/v1/backups/export
+curl -X POST -H "$H" -F file=@qdrant.jsonl.gz -F safety_backup=false http://127.0.0.1:8080/v1/backups/restore-file
 ```
 

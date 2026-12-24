@@ -101,6 +101,14 @@ The image uses the DINOv2 matcher. If your Qdrant was filled with the `classic` 
 `CARDAGENT_EMBEDDER__KIND: classic` and `CARDAGENT_EMBEDDER__SIMILARITY_FLOOR: "0.55"` to the API environment,
 or re-embed ([OPERATIONS.md](OPERATIONS.md) §3).
 
+## Handle more requests at once
+Set `API_WORKERS` in `.env` and run `docker compose up -d`. The workers are processes in the same container that
+share port 8080; each also handles several requests in parallel. Each loads its own copy of the models, so memory
+grows with the number. Start with 2 on up to 4 CPU cores and 3-4 on 8 or more, and keep a higher number only if
+cards per minute rise in your own test (`docker stats` shows CPU and memory). Workers do not add CPU power: when
+the CPU is full, add cores or a GPU. A client that reuses one connection stays on one worker, so a backend that
+sends many cards should use several connections.
+
 ## Update and roll back
 Build with a new tag (for example `1.0.1`), load it on the server, change `API_TAG` / `CONSOLE_TAG` in `.env`,
 and run `docker compose up -d`. To roll back, restore the old tag and run it again.

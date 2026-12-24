@@ -6,6 +6,8 @@ name: card-agent
 services:
   api:
     image: cardagent-api:${API_TAG:-1.0.0}
+    # API_WORKERS = API processes sharing port 8080; each loads its own copy of the models
+    command: ["python3", "-m", "uvicorn", "cardagent.api.app:app", "--host", "0.0.0.0", "--port", "8080", "--workers", "${API_WORKERS:-2}"]
     environment:
       CARDAGENT_QDRANT__URL: ${QDRANT_URL:?set QDRANT_URL in .env}
       CARDAGENT_QDRANT__API_KEY: ${QDRANT_API_KEY:-}

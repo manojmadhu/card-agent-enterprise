@@ -13,7 +13,7 @@ dependencies = [
   "python-multipart>=0.0.9", "prometheus-client>=0.20", "qdrant-client==1.18.0",
   "pytesseract>=0.3.10",
   "onnxruntime>=1.17",
-  "rapidocr>=3.10,<4", "python-bidi>=0.4.2,<1",   # PaddleOCR models (PP-OCRv6/v5) on ONNX Runtime; RTL order
+  "rapidocr>=3.10.1,<3.11", "python-bidi>=0.4.2,<1",   # PaddleOCR models (PP-OCRv6/v5) on ONNX Runtime; RTL order
 ]
 
 [project.optional-dependencies]

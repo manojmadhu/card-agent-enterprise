@@ -40,6 +40,7 @@ from ...pipeline.trace import STEPS, StepTrace
 from ...schemas import ValidationResult
 from ...settings import get_settings
 from ..deps import STATE, agent, read_image, require_client
+from .live import live_start
 from .webhook import notify_result
 
 log = logging.getLogger("cardagent.api")
@@ -186,9 +187,18 @@ async def validate(request: Request, image: UploadFile | None = File(None, descr
     key = _cache_key(request_id, photos, client, expected, langs, straight)
     if key and (hit := cache.get(key)) is not None:
         return hit
-    result = await run_in_threadpool(lambda: a.process(request_id=request_id, photos=photos, straighten=straight))
-    result = await run_in_threadpool(apply_rules, a, result, expected, langs)   # after the pipeline, before it is stored
-    result = await run_in_threadpool(_record, a, result, photos, "api", store, client)
+    live = live_start(a, photos, request_id, "api", client)   # live requests (observes the pipeline; None = off)
+    try:
+        result = await run_in_threadpool(lambda: a.process(request_id=request_id, photos=photos, straighten=straight,
+                                                           trace=live.on_event if live else None))
+        result = await run_in_threadpool(apply_rules, a, result, expected, langs)   # after the pipeline, before it is stored
+        result = await run_in_threadpool(_record, a, result, photos, "api", store, client)
+    except BaseException as e:
+        if live:
+            live.fail(e)
+        raise
+    if live:
+        live.finish(result)
     notify_result(a, result, "api")                   # result webhook (queued; the response is not delayed)
     if key:
         cache.put(key, result)
@@ -233,8 +243,12 @@ async def validate_stream(request: Request, image: UploadFile | None = File(None
     trace = StepTrace(a.s, a.state.families, a.state.ref_count,
                       photos=[ph.declared or f"photo {i + 1}" for i, ph in enumerate(photos)])
 
+    live = live_start(a, photos, rid, "stream", client)            # live requests (None = off)
+
     def on_stage(event, step, payload=None, photo=None):          # called from the worker thread
         loop.call_soon_threadsafe(queue.put_nowait, ("event", event, step, payload, photo))
+        if live:                                                  # keeps going if the caller disconnects
+            live.on_event(event, step, payload, photo)
 
     async def worker():
         try:
@@ -243,9 +257,13 @@ async def validate_stream(request: Request, image: UploadFile | None = File(None
             result = await run_in_threadpool(apply_rules, a, result, expected, langs)   # after the pipeline, before it is stored
             result = await run_in_threadpool(_record, a, result, photos, "stream", store, client)
             notify_result(a, result, "stream")            # result webhook (queued; the stream is not delayed)
+            if live:
+                live.finish(result)
             await queue.put(("result", result))
         except Exception as e:                                    # noqa: BLE001 - reported to the client
             log.exception("stream validation failed")
+            if live:
+                live.fail(e)
             await queue.put(("error", e))
 
     task = asyncio.create_task(worker())

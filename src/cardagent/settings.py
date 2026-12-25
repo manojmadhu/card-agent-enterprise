@@ -85,6 +85,16 @@ class EvaluationCfg(BaseModel):
     min_status_agreement: float = 0.90
 
 
+class LiveCfg(BaseModel):
+    """Live requests (console: Live requests, /v1/live): validations in progress, shared through Qdrant."""
+    enabled: bool = True
+    track_api: bool = True                 # also POST /v1/cards/validate (not only the stream)
+    interval_s: float = Field(0.5, ge=0.1, le=10)   # how often a running request is written
+    keep_s: int = Field(600, ge=30)        # finished requests stay listed this long
+    stale_s: int = Field(120, ge=10)       # a running request not updated this long: "interrupted"
+    max_items: int = Field(200, ge=10)
+
+
 class WebhookCfg(BaseModel):
     """Startup-only settings of the result webhook. The webhook itself (on/off, URL, key) is set at
     runtime in the console / /v1/webhook and stored in Qdrant."""
@@ -209,6 +219,7 @@ class Settings(BaseSettings):
     evaluation: EvaluationCfg = EvaluationCfg()
     backup: BackupCfg = BackupCfg()
     webhook: WebhookCfg = WebhookCfg()
+    live: LiveCfg = LiveCfg()
     ocr: OcrCfg = OcrCfg()
     retrieval: RetrievalCfg = RetrievalCfg()
     scoring: ScoringCfg = ScoringCfg()

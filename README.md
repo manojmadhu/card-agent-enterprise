@@ -15,6 +15,7 @@ fields, validates them, and returns a strict JSON decision: `ACCEPT` / `REVIEW` 
 - Custom rules after the pipeline (shared and per-programme rules, admin-defined request parameters): [docs/CUSTOM_RULES.md](docs/CUSTOM_RULES.md)
 - Backup and restore of the Qdrant collections (download, upload, restore into the same or a new collection): [docs/API.md](docs/API.md) §11
 - Result webhook: every finished validation POSTed to a configured URL with an API key, in the background (the response is unchanged): [docs/API.md](docs/API.md) §12
+- Live requests: validations in progress followed step by step from any worker (console: Live requests): [docs/API.md](docs/API.md) §13
 
 ## What the platform does
 | Feature | Endpoints |

@@ -59,6 +59,8 @@ One API for every operation. Interactive OpenAPI docs: `http://<host>:8080/docs`
 | | POST | `/v1/backups/{backup_id}/restore` | admin |
 | | POST | `/v1/backups/export` | admin |
 | | POST | `/v1/backups/restore-file` | admin |
+| Live requests | GET | `/v1/live` | admin |
+| | GET | `/v1/live/{live_id}` | admin |
 | Webhook | GET / PATCH / DELETE | `/v1/webhook` | admin |
 | | POST | `/v1/webhook/test` | admin |
 | | GET | `/v1/webhook/deliveries` | admin |
@@ -587,4 +589,28 @@ curl -X PATCH -H "$H" -H "Content-Type: application/json" \
 curl -X POST -H "$H" -H "Content-Type: application/json" -d '{}' http://127.0.0.1:8080/v1/webhook/test
 curl -H "$H" "http://127.0.0.1:8080/v1/webhook/deliveries?state=failed"
 ```
+
+## 13. Live requests (admin)
+
+Validations **in progress** and just finished, from every API worker and replica, so a running request
+can be followed after leaving the Validate page or signing in afresh. Console: **Operations → Live
+requests**; a request opens in the same view as *Validate a card*. The validation itself is unchanged:
+each request gets its own step trace (the same steps, evidence and straightened photos as the stream),
+fed from the pipeline thread, so it keeps going when a stream's caller disconnects; one writer thread per
+process stores it in the collection `<prefix>_live` at most every `live.interval_s` (0.5 s) and the
+final state at once.
+
+| Endpoint | Notes |
+|---|---|
+| `GET /v1/live` | newest first (`limit` ≤ 200): `id`, `request_id`, `source` (`api` = `POST /v1/cards/validate`, `stream`), `client` (API key name), `started_at`, `state` (`running`, `done`, `failed`, `interrupted`), `current` (the step running), `current_summary`, `done_steps` (of 11), `photos`, `labels`, `status`, `run_id`, `family`, `elapsed_ms`, `error`, `worker`; plus `running` (count) and `enabled` |
+| `GET /v1/live/{id}` | the same plus `snapshot`: `{steps, normalisedUrl, photos, result}` exactly as the stream's `snapshot` / `result` events (`result` once done). `404` once it is no longer kept |
+
+`interrupted`: still running but not updated for `live.stale_s` (120 s) — the API process stopped. Finished
+requests are listed for `live.keep_s` (600 s), at most `live.max_items` (200). `live.enabled: false` turns
+it off; `live.track_api: false` follows only the stream (the console's validations). A replay from the
+idempotency cache is not listed. Admin only (the snapshot holds card data).
+
+`<prefix>_live` is one of the agent's collections, so *Backup & restore* lists it; it only holds the last few
+minutes and need not be backed up. If a restore or a manual delete removes it, it is created again and the
+requests in progress are written again in full.
 

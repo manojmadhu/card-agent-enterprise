@@ -30,6 +30,14 @@ evaluation:                        # labelled evaluation sets and reports
   min_accept_precision: 0.99       # gate
   min_status_agreement: 0.90       # gate
 
+live:                              # live requests: validations in progress, in the console (Live requests)
+  enabled: true
+  track_api: true                  # also POST /v1/cards/validate, not only the stream
+  interval_s: 0.5                  # how often a running request is written to Qdrant
+  keep_s: 600                      # finished requests stay listed this long (seconds)
+  stale_s: 120                     # a running request not updated this long is shown as interrupted
+  max_items: 200
+
 webhook:                           # result webhook: URL, key and on/off are set in the console (Admin -> Webhook)
   allow_insecure_public: false     # false = a URL outside the private network must be https://
   workers: 4                       # background delivery threads per API process

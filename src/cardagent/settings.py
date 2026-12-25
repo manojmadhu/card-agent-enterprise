@@ -85,6 +85,15 @@ class EvaluationCfg(BaseModel):
     min_status_agreement: float = 0.90
 
 
+class WebhookCfg(BaseModel):
+    """Startup-only settings of the result webhook. The webhook itself (on/off, URL, key) is set at
+    runtime in the console / /v1/webhook and stored in Qdrant."""
+    allow_insecure_public: bool = False    # true = an http:// (not https) URL outside the private network is allowed
+    workers: int = Field(4, ge=1, le=32)   # background delivery threads per API process
+    queue_size: int = Field(1000, ge=10)   # results waiting to be delivered, per process; beyond: dropped (logged)
+    log_size: int = Field(1000, ge=50)     # deliveries kept in the delivery log
+
+
 class BackupCfg(BaseModel):
     """Backups of Qdrant collections (/v1/backups): files kept on the API server."""
     store_dir: str = "data/backups"
@@ -199,6 +208,7 @@ class Settings(BaseSettings):
     runs: RunsCfg = RunsCfg()
     evaluation: EvaluationCfg = EvaluationCfg()
     backup: BackupCfg = BackupCfg()
+    webhook: WebhookCfg = WebhookCfg()
     ocr: OcrCfg = OcrCfg()
     retrieval: RetrievalCfg = RetrievalCfg()
     scoring: ScoringCfg = ScoringCfg()

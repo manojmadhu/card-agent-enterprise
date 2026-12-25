@@ -40,6 +40,7 @@ from ...pipeline.trace import STEPS, StepTrace
 from ...schemas import ValidationResult
 from ...settings import get_settings
 from ..deps import STATE, agent, read_image, require_client
+from .webhook import notify_result
 
 log = logging.getLogger("cardagent.api")
 router = APIRouter(prefix="/v1", tags=["validation"])
@@ -188,6 +189,7 @@ async def validate(request: Request, image: UploadFile | None = File(None, descr
     result = await run_in_threadpool(lambda: a.process(request_id=request_id, photos=photos, straighten=straight))
     result = await run_in_threadpool(apply_rules, a, result, expected, langs)   # after the pipeline, before it is stored
     result = await run_in_threadpool(_record, a, result, photos, "api", store, client)
+    notify_result(a, result, "api")                   # result webhook (queued; the response is not delayed)
     if key:
         cache.put(key, result)
     return result
@@ -239,7 +241,9 @@ async def validate_stream(request: Request, image: UploadFile | None = File(None
             result = await run_in_threadpool(lambda: a.process(request_id=rid, trace=on_stage, photos=photos,
                                                                straighten=straight))
             result = await run_in_threadpool(apply_rules, a, result, expected, langs)   # after the pipeline, before it is stored
-            await queue.put(("result", await run_in_threadpool(_record, a, result, photos, "stream", store, client)))
+            result = await run_in_threadpool(_record, a, result, photos, "stream", store, client)
+            notify_result(a, result, "stream")            # result webhook (queued; the stream is not delayed)
+            await queue.put(("result", result))
         except Exception as e:                                    # noqa: BLE001 - reported to the client
             log.exception("stream validation failed")
             await queue.put(("error", e))

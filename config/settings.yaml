@@ -30,6 +30,12 @@ evaluation:                        # labelled evaluation sets and reports
   min_accept_precision: 0.99       # gate
   min_status_agreement: 0.90       # gate
 
+webhook:                           # result webhook: URL, key and on/off are set in the console (Admin -> Webhook)
+  allow_insecure_public: false     # false = a URL outside the private network must be https://
+  workers: 4                       # background delivery threads per API process
+  queue_size: 1000                 # results waiting to be delivered per process
+  log_size: 1000                   # deliveries kept in the delivery log
+
 backup:                            # backups of the Qdrant collections (/v1/backups, console: Backup & restore)
   store_dir: data/backups          # backup files kept on the API server; back this folder up too
   max_upload_bytes: 5000000000     # largest backup file accepted for upload

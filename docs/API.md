@@ -59,6 +59,10 @@ One API for every operation. Interactive OpenAPI docs: `http://<host>:8080/docs`
 | | POST | `/v1/backups/{backup_id}/restore` | admin |
 | | POST | `/v1/backups/export` | admin |
 | | POST | `/v1/backups/restore-file` | admin |
+| Webhook | GET / PATCH / DELETE | `/v1/webhook` | admin |
+| | POST | `/v1/webhook/test` | admin |
+| | GET | `/v1/webhook/deliveries` | admin |
+| | POST | `/v1/webhook/deliveries/{delivery_id}/resend` | admin |
 | API keys | GET / PATCH | `/v1/access` | admin |
 | | POST | `/v1/access/keys` | admin |
 | | DELETE | `/v1/access/keys/{key_id}` | admin |
@@ -525,5 +529,62 @@ curl -X POST -H "$H" -H "Content-Type: application/json" -d '{}' http://127.0.0.
 curl -X POST -H "$H" -H "Content-Type: application/json" -d '{"collections": ["cardagent_refs", "cardagent_families"]}' \
      -o qdrant.jsonl.gz http://127.0.0.1:8080/v1/backups/export
 curl -X POST -H "$H" -F file=@qdrant.jsonl.gz -F safety_backup=false http://127.0.0.1:8080/v1/backups/restore-file
+```
+
+## 12. Result webhook (admin)
+
+When switched on, every finished validation is also **POSTed to a configured URL** with an API key
+header. The real-time response is unchanged and not delayed: the result is queued and delivered by
+background threads, with retries. Console: **Admin → Webhook**. Off by default.
+
+Sent: the final response of `POST /v1/cards/validate` and `/validate/stream` (after custom rules and the
+message; with `run_id` when the run is stored), when its `status` is in `statuses`. With `store=false`
+the result is still sent (without `run_id`, so it cannot be resent). Not sent: a replay from the
+idempotency cache, and evaluations.
+
+| Endpoint | Notes |
+|---|---|
+| `GET /v1/webhook` | `config` (`enabled`, `url`, `auth_header`, `auth_prefix`, `api_key_set`, `api_key_hint` (last 4), `timeout_s`, `retries`, `statuses`), `updated_at`, `queued` (waiting on this process), `allow_insecure_public` |
+| `PATCH /v1/webhook` | the fields to change. `api_key`: omitted = kept, `""` = removed; never returned. `enabled: true` needs `url`. `422` for an invalid value |
+| `DELETE /v1/webhook` | back to the defaults (off, no URL, no key) |
+| `POST /v1/webhook/test` | `{"settings": {...}}` (optional, unsaved values, e.g. from the console before Save) → one POST of a `webhook.test` event now: `ok`, `http_status`, `ms`, `response` (first 500 characters), `error`, the `request` (key masked) and the `payload`. Nothing is saved |
+| `GET /v1/webhook/deliveries` | recent deliveries, newest first (`limit` ≤ 500, `state` = `queued`, `retrying`, `delivered`, `failed`): `id`, `created_at`, `source`, `request_id`, `run_id`, `status`, `url`, `state`, `attempts`, `http_status`, `ms`, `error`, `response`, `bytes`, `resend_of`. No result data is kept here |
+| `POST /v1/webhook/deliveries/{id}/resend` | send the stored run's result again as a new delivery (`resend_of`); `409` when the run was not stored or the webhook is off → `202 {"delivery_id"}` |
+
+| Setting (`PATCH /v1/webhook`) | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | send results |
+| `url` | — | `http://` or `https://`; no user name or password in it. Outside the private network it must be `https://` (results hold personal data), unless `webhook.allow_insecure_public: true` in settings.yaml |
+| `auth_header` | `X-API-Key` | the header that carries the key; `Authorization` with `auth_prefix: "Bearer "` gives `Authorization: Bearer <key>` |
+| `api_key` | — | write-only |
+| `timeout_s` | `10` | per attempt (1–60) |
+| `retries` | `3` | extra attempts (0–5) after a network error, timeout, `429` or `5xx`, after 1, 4, 10, 30, 60 s |
+| `statuses` | all | which results are sent: `ACCEPT`, `REVIEW`, `REJECT` |
+
+**The request.** `POST <url>`, `Content-Type: application/json`, `<auth_header>: <auth_prefix><api_key>`,
+`User-Agent: card-agent-webhook/1`, `X-CardAgent-Event: validation.completed`, `X-CardAgent-Delivery:
+dlv_…` (the same on every attempt: use it to ignore duplicates), `X-CardAgent-Attempt: 1…`. Body:
+```json
+{"event": "validation.completed", "delivery_id": "dlv_20261225111539_6f6dd16f", "created_at": "2026-12-25T11:15:39.120+00:00",
+ "source": "api", "request_id": "t1", "run_id": "826ab899…", "status": "ACCEPT",
+ "result": {"schema_version": "2.2", "status": "ACCEPT", "card": {"…": "…"}, "fields": {"…": "…"}, "…": "…"}}
+```
+`result` is exactly the response the caller got. `source`: `api`, `stream` or `resend` (then also
+`resend_of`). Answer with any `2xx` (the body is not read). `4xx` (except `429`) is not retried; a
+redirect is not followed (so the key is never sent to another address) and counts as failed.
+
+**Delivery.** Each API process has a queue (`webhook.queue_size`, default 1000) and `webhook.workers`
+(4) delivery threads; a full queue drops the delivery (logged as failed, `queue full`). Deliveries still
+queued when the process stops are lost; failed ones can be sent again with *resend* (from the stored
+run). The delivery log is the collection `<prefix>_webhook_deliveries` (the last `webhook.log_size`,
+default 1000), shared by all workers and replicas. Config changes reach every replica within
+`qdrant.refresh_seconds`. Metrics: `cardagent_webhook_deliveries_total{state}`,
+`cardagent_webhook_attempts_total{outcome}`, `cardagent_webhook_seconds`.
+
+```bash
+curl -X PATCH -H "$H" -H "Content-Type: application/json" \
+     -d '{"enabled": true, "url": "https://backend.example.com/card-results", "api_key": "<key>"}' http://127.0.0.1:8080/v1/webhook
+curl -X POST -H "$H" -H "Content-Type: application/json" -d '{}' http://127.0.0.1:8080/v1/webhook/test
+curl -H "$H" "http://127.0.0.1:8080/v1/webhook/deliveries?state=failed"
 ```
 
